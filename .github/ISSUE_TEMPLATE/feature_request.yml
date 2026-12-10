@@ -1,0 +1,10 @@
+name: Feature request
+description: Suggest a game operation or workflow
+title: "[Feature] "
+body:
+  - type: textarea
+    attributes:
+      label: Player goal
+      description: Describe a natural language task, what the bot should do, and how to verify success.
+    validations:
+      required: true

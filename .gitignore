@@ -1,0 +1,10 @@
+node_modules/
+dist/
+coverage/
+release/
+.craftagent/
+.env
+.env.*
+!.env.example
+*.log
+*.jar

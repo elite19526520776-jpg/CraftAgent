@@ -1,0 +1,21 @@
+name: Bug report
+description: Report unexpected behavior in CraftAgent
+title: "[Bug] "
+body:
+  - type: textarea
+    attributes:
+      label: What happened?
+      description: Include task state or error code and steps to reproduce. Remove account identifiers, tokens, private server addresses, and chat.
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: CraftAgent, Node.js, and Minecraft versions
+    validations:
+      required: true
+  - type: dropdown
+    attributes:
+      label: Environment
+      options: [Vanilla local test, Authorized online server, Mock or stdio test, Other]
+    validations:
+      required: true

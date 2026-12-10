@@ -1,0 +1,13 @@
+# Merge into ~/.codex/config.toml. Replace paths with absolute paths for your machine.
+[mcp_servers.craftagent]
+command = "node"
+args = ["/absolute/path/CraftAgent/dist/main.js"]
+cwd = "/absolute/path/CraftAgent"
+startup_timeout_sec = 20
+tool_timeout_sec = 15
+
+# Optional if the configuration is stored outside cwd.
+# [mcp_servers.craftagent.env]
+# CRAFTAGENT_ENV_FILE = "/absolute/path/private/craftagent.env"
+
+# For Windows TOML paths, use forward slashes, for example C:/Projects/CraftAgent.

@@ -1,0 +1,6 @@
+interface:
+  display_name: "CraftAgent"
+  short_description: "Play Minecraft Java through CraftAgent MCP"
+  default_prompt: "Use $craftagent to inspect my authorized Minecraft world and carry out my game task."
+policy:
+  allow_implicit_invocation: true

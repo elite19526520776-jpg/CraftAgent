@@ -1,0 +1,67 @@
+{
+  "name": "craftagent",
+  "version": "0.1.0",
+  "description": "Minecraft Java bot engine and local MCP server for Agent Skills",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": "^22.13.0 || ^24.0.0"
+  },
+  "bin": {
+    "craftagent": "dist/main.js"
+  },
+  "files": [
+    "dist",
+    "skills",
+    "examples",
+    "npm-shrinkwrap.json",
+    ".env.example",
+    "scripts/start.ps1",
+    "scripts/start.sh",
+    "README.zh-CN.md",
+    "ARCHITECTURE.md",
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "ROADMAP.md",
+    "VERIFICATION.md"
+  ],
+  "scripts": {
+    "start": "node dist/main.js",
+    "auth": "node dist/main.js auth",
+    "setup": "npm ci && npm run build",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "eslint .",
+    "test": "vitest run test/unit",
+    "test:coverage": "vitest run test/unit --coverage",
+    "test:game": "npm run build && node scripts/test-game.mjs",
+    "test:codex-mcp": "npm run build && npm run package:skill && node scripts/test-codex-mcp.mjs",
+    "build": "tsc -p tsconfig.build.json",
+    "package:skill": "node scripts/package-skill.mjs",
+    "release:local": "npm run build && npm run package:skill && node scripts/release.mjs",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.5.0",
+    "minecraft-data": "3.119.0",
+    "mineflayer": "4.39.0",
+    "mineflayer-pathfinder": "2.4.5",
+    "vec3": "0.1.10",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.5.0",
+    "@types/adm-zip": "^0.5.7",
+    "@types/node": "^22.0.0",
+    "@vitest/coverage-v8": "5.1.2",
+    "adm-zip": "0.6.1",
+    "eslint": "10.16.0",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.56.0",
+    "vitest": "5.1.2",
+    "yaml": "^2.8.2"
+  },
+  "overrides": {
+    "uuid": "11.1.1"
+  }
+}

@@ -1,0 +1,66 @@
+name: CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      minecraft:
+        description: 'Run vanilla integration (by enabling you accept https://aka.ms/MinecraftEULA)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node: [22, 24]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: npm-shrinkwrap.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run test
+      - run: npm run release:local
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: craftagent-${{ matrix.os }}-node${{ matrix.node }}
+          path: release/
+          if-no-files-found: error
+
+  vanilla:
+    if: github.event_name == 'workflow_dispatch' && inputs.minecraft
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['1.21.4', '1.21.11']
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: npm-shrinkwrap.json
+      - uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: npm ci
+      - run: npm run test:game
+        env:
+          CRAFTAGENT_TEST_ACCEPT_EULA: '1'
+          CRAFTAGENT_TEST_VERSION: ${{ matrix.version }}

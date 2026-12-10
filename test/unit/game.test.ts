@@ -1,0 +1,174 @@
+import { EventEmitter } from 'node:events';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Bot } from 'mineflayer';
+import minecraftData from 'minecraft-data';
+import { Vec3 } from 'vec3';
+import { describe, expect, it, vi } from 'vitest';
+import { loadConfig } from '../../src/config.js';
+import { Controller } from '../../src/controller.js';
+import { assessDanger, retreatTarget } from '../../src/safety.js';
+import { health, inventory, location } from '../../src/observations.js';
+import type { ActionContext } from '../../src/task-engine.js';
+
+const ctx = (): ActionContext => ({
+  signal: new AbortController().signal, update: vi.fn(), onStop: vi.fn()
+});
+const data = minecraftData('1.21.4');
+const origin = new Vec3(0, 64, 0);
+const oak = new Vec3(2, 64, 0);
+
+function gameFixture() {
+  const events = new EventEmitter();
+  const stack = (name: string, count: number) => ({ name, count, type: data.itemsByName[name]!.id, slot: 36 });
+  const items = [stack('bread', 2), stack('pufferfish', 1)];
+  const patches = new Map<string, string>([[oak.toString(), 'oak_log']]);
+  const entity = { position: origin.clone(), onGround: true, eyeHeight: 1.62 };
+  const blockAt = (position: Vec3) => {
+    const name = patches.get(position.toString()) ?? (position.y < 64 ? 'stone' : 'air');
+    const type = data.blocksByName[name]!.id;
+    return { name, type, stateId: type, position, boundingBox: name === 'air' ? 'empty' : 'block',
+      canHarvest: () => true, diggable: name !== 'air', entity: null };
+  };
+  const slots: Record<number, ReturnType<typeof stack>> = {};
+  const fake = Object.assign(events, {
+    entity, entities: {} as Record<string, { name: string; position: Vec3 }>,
+    game: { dimension: 'overworld' }, health: 20, food: 20, oxygenLevel: 20, foodSaturation: 5,
+    registry: data, version: '1.21.4', usingHeldItem: false, inventory: {
+      items: () => items, count: (id: number) => items.find(item => item.type === id)?.count ?? 0, slots
+    },
+    pathfinder: {
+      goto: vi.fn(async (goal: { x: number; y: number; z: number }) => {
+        if (Number.isFinite(goal.x)) entity.position = new Vec3(goal.x, goal.y, goal.z);
+      }),
+      setGoal: vi.fn(), setMovements: vi.fn()
+    },
+    world: { raycast: () => ({ position: oak, face: 4 }) }, canDigBlock: () => true,
+    blockAt, findBlocks: () => patches.has(oak.toString()) ? [oak] : [],
+    loadPlugin: vi.fn(), end: vi.fn(), clearControlStates: vi.fn(), stopDigging: vi.fn(),
+    getEquipmentDestSlot: () => 36,
+    equip: async (item: ReturnType<typeof stack>) => { slots[36] = item; },
+    consume: async () => { fake.food += 5; },
+    dig: vi.fn(async (block: { position: Vec3 }) => {
+      patches.delete(block.position.toString());
+      items.push(stack('oak_log', 1));
+    }),
+    recipesFor: vi.fn(() => [])
+  });
+  const bot = fake as unknown as Bot;
+  const config = loadConfig({
+    CRAFTAGENT_AUTH: 'offline', CRAFTAGENT_HOST: '127.0.0.1', CRAFTAGENT_LOCAL_TEST: '1',
+    CRAFTAGENT_ALLOW_CONNECT: '1', CRAFTAGENT_AUTO_EAT: '1',
+    CRAFTAGENT_DATA_DIR: mkdtempSync(join(tmpdir(), 'craftagent-game-')),
+    CRAFTAGENT_EDIT_AREAS: '[{"dimension":"overworld","min":{"x":-8,"y":63,"z":-8},"max":{"x":8,"y":75,"z":8}}]'
+  });
+  const controller = new Controller(config, () => {
+    queueMicrotask(() => events.emit('spawn'));
+    return bot;
+  });
+  return { bot, fake, controller, events };
+}
+
+describe('game adapter simulation', () => {
+  it('reads game state, moves to a path goal and refuses out-of-bounds movement', async () => {
+    const { bot, controller, fake } = gameFixture();
+    await controller.session.start(ctx().signal);
+    expect(location(bot)).toEqual({ x: 0, y: 64, z: 0, dimension: 'overworld' });
+    expect(health(bot)).toMatchObject({ health: 20, food: 20 });
+    expect(inventory(bot)).toContainEqual({ item: 'bread', count: 2 });
+    await expect(controller.actions.move({ x: 6, y: 64, z: 0 }, 0, ctx())).resolves.toMatchObject({ x: 6, reached: true });
+    expect(fake.pathfinder.goto).toHaveBeenCalledOnce();
+    await expect(controller.actions.move({ x: 200, y: 64, z: 0 }, 1, ctx())).rejects.toMatchObject({ code: 'OUT_OF_RANGE' });
+  });
+
+  it('confirms collection via inventory change and rejects unavailable recipes', async () => {
+    const { controller, fake } = gameFixture();
+    await controller.session.start(ctx().signal);
+    await expect(controller.actions.collect('oak_log', 1, 24, ctx())).resolves.toMatchObject({ collected: 1, mined: 1 });
+    expect(fake.dig).toHaveBeenCalledOnce();
+    await expect(controller.actions.craft('stone_pickaxe', 1, undefined, ctx())).rejects.toMatchObject({ code: 'NO_RECIPE' });
+    expect(fake.recipesFor).toHaveBeenCalledWith(data.itemsByName.stone_pickaxe!.id, null, 1, null);
+  });
+
+  it('dispatches auto-eating on idle, choosing safe food and updating the actual hunger', async () => {
+    const { controller, fake, events } = gameFixture();
+    await controller.session.start(ctx().signal);
+    fake.food = 12;
+    events.emit('health');
+    const id = controller.tasks.activeId;
+    expect(id).toBeTruthy();
+    await vi.waitFor(() => expect(controller.tasks.get(id!)).toMatchObject({
+      action: 'auto_eat', state: 'succeeded', result: { ate: true, item: 'bread', food: 17 }
+    }));
+    await expect(controller.actions.eat('pufferfish', ctx())).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it('detects an approaching creeper and chooses a further loaded safe point', async () => {
+    const { bot, controller, fake, events } = gameFixture();
+    await controller.session.start(ctx().signal);
+    fake.entities.creeper = { name: 'creeper', position: new Vec3(4, 64, 0) };
+    expect(assessDanger(bot)).toEqual({ reasons: ['hostile_nearby'], hostileCount: 1 });
+    expect(retreatTarget(bot, [{ x: -5, y: 64, z: 0 }])).toEqual({ x: -5, y: 64, z: 0 });
+    events.emit('physicsTick');
+    expect(() => controller.action('move', 1000, async () => true)).toThrowError(
+      expect.objectContaining({ code: 'DANGER' })
+    );
+  });
+
+  it('interrupts ordinary work and retreats to a recorded safe point', async () => {
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const { bot, controller, fake, events } = gameFixture();
+    try {
+      await controller.session.start(ctx().signal);
+      events.emit('physicsTick');
+      expect(controller.status().lastSafePosition).toEqual({ ...origin, dimension: 'overworld' });
+      const active = controller.action('follow_player', 5000, async ({ signal }) =>
+        new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })));
+      bot.entity.position = new Vec3(6, 64, 0);
+      fake.entities.creeper = { name: 'creeper', position: new Vec3(9, 64, 0) };
+      now += 2000;
+      events.emit('physicsTick');
+      expect(controller.tasks.get(active.id)).toMatchObject({ state: 'failed', error: { code: 'DANGER' } });
+      await vi.waitFor(() => expect(controller.tasks.busy).toBe(false));
+      now += 300;
+      events.emit('physicsTick');
+      const retreat = controller.status().retreatTaskId;
+      expect(retreat).toBeTruthy();
+      await vi.waitFor(() => expect(controller.tasks.get(retreat!)).toMatchObject({
+        action: 'auto_retreat', state: 'succeeded', result: { x: 0, y: 64, z: 0, reached: true }
+      }));
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('clears controls and reports disconnect without exposing the raw reason', async () => {
+    const { controller, fake, events } = gameFixture();
+    await controller.session.start(ctx().signal);
+    const work = controller.action('move_to', 5000, async ({ signal }) =>
+      new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })));
+    events.emit('end', 'untrusted kick with sensitive details');
+    expect(controller.tasks.get(work.id)).toMatchObject({ state: 'failed', error: { code: 'DISCONNECTED' } });
+    expect(controller.status()).toMatchObject({ connection: 'disconnected', lastEnd: 'connection_ended' });
+    expect(JSON.stringify(controller.status())).not.toContain('sensitive');
+    expect(fake.pathfinder.setGoal).toHaveBeenCalledWith(null);
+    expect(fake.clearControlStates).toHaveBeenCalled();
+    expect(fake.stopDigging).toHaveBeenCalled();
+  });
+
+  it('latches emergency stop and discards both the running action and queue', async () => {
+    const { controller, fake } = gameFixture();
+    await controller.session.start(ctx().signal);
+    const active = controller.action('move_to', 5000, async ({ signal }) =>
+      new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })));
+    const runner = vi.fn();
+    const queued = controller.action('dig_block', 5000, runner);
+    expect(controller.emergencyStop()).toMatchObject({ halted: true, connection: 'disconnected', pending: 0 });
+    expect(controller.tasks.get(active.id).state).toBe('cancelled');
+    expect(controller.tasks.get(queued.id).state).toBe('cancelled');
+    expect(runner).not.toHaveBeenCalled();
+    expect(fake.end).toHaveBeenCalledOnce();
+  });
+});

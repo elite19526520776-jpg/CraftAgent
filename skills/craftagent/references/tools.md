@@ -1,0 +1,31 @@
+# Tool contract
+
+Successful calls provide structured `{ok:true,data:{…}}`. CraftAgent errors provide `{ok:false,error:{code,message,details?}}`. The MCP SDK rejects invalid arguments before action dispatch. All coordinates are integer block coordinates `{x,y,z}` in the current dimension. Use Java registry names without the `minecraft:` prefix.
+
+| Tool | Arguments | Result and deadline |
+| --- | --- | --- |
+| `connect` | `resume?` defaults false | Task with spawned position, dimension and version, 30s |
+| `disconnect` | Empty | Immediate disconnect and updated status |
+| `get_status` | Empty | Connection phase, active ID, pending count, halt, safety and memory summary |
+| `get_position` | Empty | Live XYZ and dimension |
+| `get_inventory` | Empty | Inventory totals by item ID |
+| `get_nearby_blocks`, `get_nearby_entities` | `name?`, `center?`, `radius?`, `limit?` | Loaded local results. Radius and result count 1–24, both default 12 |
+| `get_surroundings` | Empty | Position, vitals, time, ground, danger and up to six entities |
+| `get_health` | Empty | Health, hunger, saturation, oxygen |
+| `get_time` | Empty | Day, time of day in ticks, daylight flag |
+| `move_to` | `position`, `radius?` (0–8, default 1) | Confirmed final position, 45s |
+| `follow_player` | `player`, `distance?` (2–8, default 3), `seconds?` (1–120, default 20) | Final position and target distance, duration + 10s |
+| `look_at` | `position` | Yaw and pitch, 8s |
+| `dig_block` | `position`, `expectedBlock` | Broken block and position, 30s |
+| `place_block` | `item`, `reference`, `face` (top, bottom, north, south, west, east) | Placed block and actual position, 30s |
+| `equip_item` | `item`, `slot?` (hand, off-hand, head, torso, legs, feet) | Equipped slot, 10s |
+| `craft_item` | `item`, `count?` (1–64 output items, default 1), `craftingTable?` | Actual inventory gain, batches and total, 60s |
+| `collect_resource` | `block`, `count` (1–64), `radius?` (4–48, default 24) | Actual pickup count and block count, 150s |
+| `eat_food` | `item?` | Food consumed and hunger afterwards, 10s |
+| `interact_block` | `position` | Authorized single chest or barrel summary, 25s |
+| `deposit_items`, `withdraw_items` | `position`, `item`, `count` (1–64) | Actual transferred count, 30s |
+| `start_task` | `task: "starter_tools"`, `oakLogs?` (3–8), `radius?`, `timeoutSeconds?` (15–300), or `task: "sequence"`, `steps`, `timeoutSeconds?` (5–300) | Preset or up to 12 base actions under one task ID. Each step is an object with `action` and that tool's parameters |
+| `get_task_status`, `cancel_task` | `taskId` | Task record including progress, structured error or result |
+| `emergency_stop` | Empty | Immediate control reset, cancellation, disconnect, latch |
+
+Read the ID at `data.task.id` in a queued action response. Deadlines start at submission. Terminal task states are `succeeded`, `failed`, `cancelled`, and `timed_out`. The runtime can also return `queued` and `running`. The session allows one action and up to three pending actions. An unsuccessful sequence may have finished individual steps. Common errors are `NOT_AUTHORIZED`, `OUT_OF_RANGE`, `NOT_FOUND`, `NO_PATH`, `NO_RECIPE`, `ACTION_FAILED`, `DISCONNECTED`, `DANGER`, `BUSY`, `HALTED`, and `TIMEOUT`.

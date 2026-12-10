@@ -1,0 +1,102 @@
+# CraftAgent
+
+[简体中文](README.zh-CN.md) · [Tool reference](skills/craftagent/references/tools.md) · [Architecture](ARCHITECTURE.md)
+
+CraftAgent connects an AI client to an authorized Minecraft Java Edition world. A portable Agent Skill guides the AI. A local MCP server runs the actual game actions through Mineflayer. CraftAgent uses the model already available in your client and requires no separate chat service or model API key.
+
+- Inspect live health, inventory, time, players, and loaded blocks.
+- Walk, follow, mine batches of blocks, craft, place permitted blocks, and use designated storage.
+- Run the oak-to-stone-pickaxe workflow in one task. Track progress and cancel from the client.
+- Let the local engine handle pathfinding, food selection, and basic retreat. Keep an emergency stop available.
+
+## Install
+
+Use Node.js 24 LTS or a recent Node.js 22 LTS with npm. Java 21+ is needed only if you are hosting a test server. Open the source directory and run the setup command.
+
+| Platform | Commands |
+| --- | --- |
+| Windows PowerShell | `npm run setup`, then `Copy-Item .env.example .env` |
+| macOS / Linux | `npm run setup`, then `cp .env.example .env` |
+
+For the prebuilt release, extract `craftagent-0.1.0.tgz` into a dedicated directory, enter the extracted `package/` directory, and run `npm ci --omit=dev`. This uses the included CLI lockfile. Use the extracted directory for the configuration below and start the server with `npm start`.
+
+1. Edit `.env`. Set `CRAFTAGENT_HOST`, `CRAFTAGENT_PORT`, `CRAFTAGENT_VERSION`, `CRAFTAGENT_USERNAME`, and explicitly set `CRAFTAGENT_ALLOW_CONNECT=1` for the approved server. Set `CRAFTAGENT_EDIT_AREAS` to operator-controlled coordinates. Omit edit grants for observation and movement only. For storage, set `CRAFTAGENT_CONTAINERS` to exact approved coordinates.
+2. For Microsoft authentication, keep `CRAFTAGENT_AUTH=microsoft`, use the account identifier in `CRAFTAGENT_USERNAME`, and run `npm run auth` from a local terminal. Complete the Microsoft device flow in your browser. The bot must own Minecraft Java and be allowed on the server. End an active session using the same account beforehand if your server disallows duplicate sessions.
+3. Install the Skill. Unzip `craftagent-skill-v0.1.0.zip` into `$HOME/.agents/skills` so Codex sees `$HOME/.agents/skills/craftagent/SKILL.md`. Or copy `skills/craftagent` there. To scope it to one project, use that project's `.agents/skills/` directory. The Skill supplies guidance. The separately built MCP process supplies game connectivity.
+4. Merge [examples/codex.config.toml](examples/codex.config.toml) into `~/.codex/config.toml`. Set the two absolute paths. Use an absolute Node executable path if Codex cannot resolve `node`. Open a fresh local Codex session, confirm the MCP entry with `codex mcp list`, and select `$craftagent`. Use [the current Codex installation guide](https://learn.chatgpt.com/docs/build-skills) and [stdio configuration reference](https://learn.chatgpt.com/docs/extend/mcp?surface=cli).
+5. Ask Codex to enter your configured world. Verify `get_status` reports `connected`. The bot joins on an explicit request and does not reconnect by itself.
+
+The one-command foreground launch is `npm start` after setup. From any directory, use the repository's absolute `scripts/start.ps1` on Windows or `sh /absolute/path/CraftAgent/scripts/start.sh` on macOS/Linux. The process waits for MCP JSON-RPC over stdio. Codex ordinarily starts this process itself.
+
+## Natural language examples
+
+- “Use $craftagent to join my Minecraft world and tell me what is nearby.”
+- “Gather 20 oak logs in the authorized area. Report how many landed in your inventory.”
+- “Start from oak and make a stone pickaxe. Confirm it is in your inventory.”
+- “Follow the player Alex for 30 seconds, then tell me where you stopped.”
+- “Put five oak planks into my designated chest at the coordinates I configured.”
+- “Emergency stop.”
+
+## Local Vanilla server
+
+Use the [official Java server download](https://www.minecraft.net/en-us/download/server) or the pinned links in [test-game.mjs](scripts/test-game.mjs). Put the corresponding server JAR in its own directory. Read and accept the [Minecraft EULA](https://aka.ms/MinecraftEULA) before creating an `eula.txt` containing `eula=true`. Run `java -Xms256M -Xmx1024M -jar server.jar nogui`.
+
+For a dedicated offline test, set these values in the server's `server.properties` and restart the server.
+
+```properties
+server-ip=127.0.0.1
+server-port=25565
+online-mode=false
+enforce-secure-profile=false
+gamemode=survival
+spawn-protection=0
+```
+
+In CraftAgent's `.env` use `CRAFTAGENT_HOST=127.0.0.1`, `CRAFTAGENT_AUTH=offline`, `CRAFTAGENT_LOCAL_TEST=1`, `CRAFTAGENT_ALLOW_CONNECT=1`, a distinct `CRAFTAGENT_USERNAME=CraftAgent`, and the exact Java version. Find spawn coordinates and set the editable area around your test resources. Use survival mode and make sure the bot can reach oak, exposed stone, and a clear place for the crafting table. Keep the offline server bound to loopback.
+
+## Compatibility
+
+| Component | Scope |
+| --- | --- |
+| Minecraft Java | Configured versions 1.21.4 and 1.21.11. See [verification](VERIFICATION.md) for each real-server run |
+| Server types | Vanilla is the release test target. Paper, Fabric, Forge, proxies, Realms and Bedrock are outside the tested target |
+| Codex | Local Skill and stdio MCP. See [verification](VERIFICATION.md) for the tested client operations |
+| Other AI clients | Use a client with Agent Skills and local MCP support. Platform integration remains unverified |
+| OS | Source setup supports Windows, macOS and Linux. See CI for the configured matrix and verification for actual runs |
+
+The lockfile pins the runtime stack. The official [Mineflayer tested version list](https://github.com/PrismarineJS/mineflayer/blob/master/lib/version.js), [pathfinder API](https://github.com/PrismarineJS/mineflayer-pathfinder), [Minecraft Data](https://github.com/PrismarineJS/minecraft-data), [MCP TypeScript SDK v2](https://ts.sdk.modelcontextprotocol.io/v2/), and [Agent Skills specification](https://agentskills.io/specification) were used to define the release scope.
+
+## Architecture and limits
+
+```text
+Agent Skill → local stdio MCP → controller → serialized Task Engine → Mineflayer
+                                     ├─ Safety monitor
+                                     └─ per-world local progress and safe position
+```
+
+Scans cover loaded chunks, and work is bounded around the spawn position for the current session. Pathfinder uses existing routes and does not dig or build its own bridge. Collection supports the built-in material allowlist and counts observed matching drops in inventory. Non-interruptible inventory transactions can cause a disconnect on cancellation. Game changes already committed remain in the world. Retreat uses recent safe positions and is best-effort. Auto-eating uses food already in the inventory while idle. Automated house blueprints, food gathering and a live dashboard are planned. See [architecture](ARCHITECTURE.md) and [roadmap](ROADMAP.md).
+
+## Testing and release
+
+```sh
+npm ci
+npm run typecheck
+npm run lint
+npm test
+npm run build
+npm run release:local
+```
+
+The unit suite covers policy, scheduling, game adapters and MCP without a Minecraft server. `npm run test:codex-mcp` requires the Codex CLI and tests local discovery. `npm run test:game` launches a fresh Mojang Vanilla server, checks the downloaded JAR against its pinned hash and runs through stdio. The fixture creates terrain, oak and stone without placing crafted items in the bot's inventory. Read the EULA before running.
+
+```powershell
+$env:CRAFTAGENT_TEST_ACCEPT_EULA = "1"
+$env:CRAFTAGENT_TEST_VERSION = "1.21.4"
+npm run test:game
+```
+
+```sh
+CRAFTAGENT_TEST_ACCEPT_EULA=1 CRAFTAGENT_TEST_VERSION=1.21.11 npm run test:game
+```
+
+Optionally set `CRAFTAGENT_TEST_EULA_FILE` to an existing accepted EULA file and `CRAFTAGENT_TEST_JAR` to a local official JAR. The harness uses a fresh ephemeral localhost port and leaves the stopped fixture under `.craftagent/` for inspection. See [verification](VERIFICATION.md), [contributing](CONTRIBUTING.md), and [security](SECURITY.md). CraftAgent is [MIT licensed](LICENSE).

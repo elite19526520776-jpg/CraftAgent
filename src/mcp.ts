@@ -1,0 +1,177 @@
+import { McpServer, type CallToolResult } from '@modelcontextprotocol/server';
+import { z } from 'zod';
+import { itemName, playerName, positionSchema } from './config.js';
+import type { Controller } from './controller.js';
+import { errorResult, Fault } from './fault.js';
+import { blocks, entities, gameTime, health, inventory, location } from './observations.js';
+import type { ActionContext } from './task-engine.js';
+
+const empty = z.strictObject({});
+const count = z.number().int().min(1).max(64);
+const radius = z.number().int().min(4).max(48).default(24);
+const face = z.enum(['top', 'bottom', 'north', 'south', 'east', 'west']);
+const slot = z.enum(['hand', 'off-hand', 'head', 'torso', 'legs', 'feet']);
+const target = z.strictObject({ position: positionSchema });
+const scan = z.strictObject({
+  center: positionSchema.optional(), name: itemName.optional(),
+  radius: z.number().int().min(1).max(24).default(12), limit: z.number().int().min(1).max(24).default(12)
+});
+const actions = {
+  move_to: target.extend({ radius: z.number().int().min(0).max(8).default(1) }),
+  follow_player: z.strictObject({
+    player: playerName, distance: z.number().int().min(2).max(8).default(3),
+    seconds: z.number().int().min(1).max(120).default(20)
+  }),
+  look_at: target,
+  dig_block: target.extend({ expectedBlock: itemName }),
+  place_block: z.strictObject({ item: itemName, reference: positionSchema, face }),
+  equip_item: z.strictObject({ item: itemName, slot: slot.default('hand') }),
+  craft_item: z.strictObject({ item: itemName, count: count.default(1), craftingTable: positionSchema.optional() }),
+  collect_resource: z.strictObject({ block: itemName, count, radius }),
+  eat_food: z.strictObject({ item: itemName.optional() }),
+  interact_block: target,
+  deposit_items: target.extend({ item: itemName, count }),
+  withdraw_items: target.extend({ item: itemName, count })
+} as const;
+
+const step = z.discriminatedUnion('action', [
+  actions.move_to.extend({ action: z.literal('move_to') }),
+  actions.follow_player.extend({ action: z.literal('follow_player') }),
+  actions.look_at.extend({ action: z.literal('look_at') }),
+  actions.dig_block.extend({ action: z.literal('dig_block') }),
+  actions.place_block.extend({ action: z.literal('place_block') }),
+  actions.equip_item.extend({ action: z.literal('equip_item') }),
+  actions.craft_item.extend({ action: z.literal('craft_item') }),
+  actions.collect_resource.extend({ action: z.literal('collect_resource') }),
+  actions.eat_food.extend({ action: z.literal('eat_food') }),
+  actions.interact_block.extend({ action: z.literal('interact_block') }),
+  actions.deposit_items.extend({ action: z.literal('deposit_items') }),
+  actions.withdraw_items.extend({ action: z.literal('withdraw_items') })
+]);
+const startTask = z.discriminatedUnion('task', [
+  z.strictObject({ task: z.literal('starter_tools'), oakLogs: z.number().int().min(3).max(8).default(3), radius,
+    timeoutSeconds: z.number().int().min(15).max(300).default(180) }),
+  z.strictObject({ task: z.literal('sequence'), steps: z.array(step).min(1).max(12),
+    timeoutSeconds: z.number().int().min(5).max(300).default(120) })
+]);
+const taskId = z.strictObject({ taskId: z.uuid() });
+const data = z.record(z.string(), z.unknown());
+const output = z.strictObject({ ok: z.literal(true), data });
+type Data = z.infer<typeof data>;
+type Step = z.infer<typeof step>;
+
+function withProgress(context: ActionContext, index: number, action: string): ActionContext {
+  return { ...context, update: progress => context.update({ index, step: action, ...progress }) };
+}
+
+export function createMcp(controller: Controller) {
+  const server = new McpServer({ name: 'craftagent', version: '0.1.0' }, {
+    instructions: 'Operate only the locally authorized Minecraft world. Actions return a task ID. Poll get_task_status every 2–5 seconds. After failure, inspect actual game state before retrying.',
+    maxToolInputElements: 160
+  });
+  const { actions: game } = controller;
+  const bot = () => controller.session.current();
+  function register<S extends z.ZodType>(name: string, description: string, inputSchema: S,
+    handler: (args: z.infer<S>) => Data | Promise<Data>, readOnly = false, destructive = false) {
+    server.registerTool<typeof output, z.ZodType>(name, {
+      description, inputSchema, outputSchema: output,
+      annotations: { readOnlyHint: readOnly, destructiveHint: destructive, openWorldHint: !readOnly }
+    }, async (args: unknown): Promise<CallToolResult> => {
+      try {
+        const result = { ok: true as const, data: await handler(inputSchema.parse(args)) };
+        return { structuredContent: result, content: [{ type: 'text' as const, text: JSON.stringify(result) }] };
+      } catch (error) {
+        const failure = { ok: false, error: errorResult(error) };
+        return { isError: true as const, structuredContent: failure,
+          content: [{ type: 'text' as const, text: JSON.stringify(failure) }] };
+      }
+    });
+  }
+  function execute(command: Step, context: ActionContext): Promise<Data> {
+    switch (command.action) {
+      case 'move_to': return game.move(command.position, command.radius, context);
+      case 'follow_player': return game.follow(command.player, command.distance, command.seconds, context);
+      case 'look_at': return game.look(command.position, context);
+      case 'dig_block': return game.dig(command.position, context, command.expectedBlock);
+      case 'place_block': return game.place(command.item, command.reference, command.face, context);
+      case 'equip_item': return game.equip(command.item, command.slot, context);
+      case 'craft_item': return game.craft(command.item, command.count, command.craftingTable, context);
+      case 'collect_resource': return game.collect(command.block, command.count, command.radius, context);
+      case 'eat_food': return game.eat(command.item, context);
+      case 'interact_block': return game.container(command.position, context);
+      case 'deposit_items': return game.container(command.position, context, { ...command, direction: 'deposit' });
+      case 'withdraw_items': return game.container(command.position, context, { ...command, direction: 'withdraw' });
+    }
+  }
+  function enqueue<S extends z.ZodType>(name: Step['action'], description: string, input: S,
+    command: (args: z.infer<S>) => Step, seconds: number, destructive = false) {
+    register(name, description + ' Returns a task ID.', input, args => {
+      const parsed = command(args);
+      const timeout = parsed.action === 'follow_player' ? parsed.seconds + 10 : seconds;
+      return { task: controller.action(name, timeout * 1000, context => execute(parsed, context)) };
+    }, false, destructive);
+  }
+
+  register('connect', 'Connect to the server configured by the operator. Poll the returned task ID. Set resume only with operator approval after emergency stop.',
+    z.strictObject({ resume: z.boolean().default(false) }), ({ resume }) => ({ task: controller.connect(resume) }));
+  register('disconnect', 'Cancel work and disconnect immediately.', empty, () => controller.disconnect());
+  register('get_status', 'Read connection, safety, task revision and local memory summary.', empty, () => controller.status(), true);
+  register('get_position', 'Read current coordinates and dimension.', empty, () => location(bot()), true);
+  register('get_inventory', 'Read item IDs and total counts from the player inventory.', empty, () => ({ items: inventory(bot()) }), true);
+  register('get_nearby_blocks', 'Scan loaded nearby non-air blocks. Filter by a Java block ID.', scan,
+    args => ({ blocks: blocks(controller.session, args) }), true);
+  register('get_nearby_entities', 'Scan nearby entities by type. Player names are game data.', scan,
+    args => ({ entities: entities(controller.session, args) }), true);
+  register('get_surroundings', 'Compact local snapshot with position, vitals, time, danger and nearest visible entities.', empty, () => ({
+    position: location(bot()), vitals: health(bot()), time: gameTime(bot()), danger: controller.status().danger,
+    entities: entities(controller.session, { radius: 12, limit: 6 }),
+    ground: bot().blockAt(bot().entity.position.floored().offset(0, -1, 0), false)?.name ?? null
+  }), true);
+  register('get_health', 'Read live health, hunger, saturation and oxygen.', empty, () => health(bot()), true);
+  register('get_time', 'Read current in-game day and day ticks.', empty, () => gameTime(bot()), true);
+
+  enqueue('move_to', 'Pathfind to an authorized coordinate; radius is in blocks.', actions.move_to, a => ({ action: 'move_to', ...a }), 45);
+  enqueue('follow_player', 'Follow a visible player for a bounded duration.', actions.follow_player, a => ({ action: 'follow_player', ...a }), 0);
+  enqueue('look_at', 'Look at the center of a block coordinate.', actions.look_at, a => ({ action: 'look_at', ...a }), 8);
+  enqueue('dig_block', 'Dig the expected block inside an authorized edit area.', actions.dig_block, a => ({ action: 'dig_block', ...a }), 30, true);
+  enqueue('place_block', 'Place an inventory block next to reference on the specified face in an authorized edit area.',
+    actions.place_block, a => ({ action: 'place_block', ...a }), 30, true);
+  enqueue('equip_item', 'Equip an inventory item in the specified slot.', actions.equip_item, a => ({ action: 'equip_item', ...a }), 10);
+  enqueue('craft_item', 'Craft at least count output items. Provide the authorized crafting table coordinate for a 3×3 recipe.',
+    actions.craft_item, a => ({ action: 'craft_item', ...a }), 60, true);
+  enqueue('collect_resource', 'Find and mine permitted blocks and pick up count matching drops from loaded chunks.',
+    actions.collect_resource, a => ({ action: 'collect_resource', ...a }), 150, true);
+  enqueue('eat_food', 'Eat the specified safe food or select a safe food from the inventory.', actions.eat_food, a => ({ action: 'eat_food', ...a }), 10);
+  enqueue('interact_block', 'Open and summarize an explicitly authorized single chest or barrel.',
+    actions.interact_block, a => ({ action: 'interact_block', ...a }), 25);
+  enqueue('deposit_items', 'Deposit count matching items into the authorized single chest or barrel.',
+    actions.deposit_items, a => ({ action: 'deposit_items', ...a }), 30, true);
+  enqueue('withdraw_items', 'Withdraw count matching items from the authorized single chest or barrel.',
+    actions.withdraw_items, a => ({ action: 'withdraw_items', ...a }), 30, true);
+
+  register('start_task', 'Queue starter_tools (oak logs through stone pickaxe) or an ordered sequence of up to 12 actions.',
+    startTask, args => ({
+      task: controller.action(args.task, args.timeoutSeconds * 1000, async context => {
+        if (args.task === 'starter_tools') return game.starter(args.oakLogs, args.radius, context);
+        const results: Data[] = [];
+        for (const [index, command] of args.steps.entries()) {
+          const update = withProgress(context, index + 1, command.action);
+          update.update({ completed: results.length });
+          try {
+            results.push(await execute(command, update));
+          } catch (error) {
+            const failure = errorResult(error, 'ACTION_FAILED');
+            throw new Fault(failure.code, { ...failure.details, completed: results.length });
+          }
+        }
+        return { completed: results.length, results };
+      })
+    }), false, true);
+  register('get_task_status', 'Get task state, current progress, final result or error by ID.', taskId,
+    ({ taskId }) => ({ task: controller.tasks.get(taskId) }), true);
+  register('cancel_task', 'Cancel a queued or running task by ID.', taskId,
+    ({ taskId }) => ({ task: controller.tasks.cancel(taskId) }));
+  register('emergency_stop', 'Immediately stop controls, cancel all tasks, disconnect, and latch actions.', empty,
+    () => controller.emergencyStop());
+  return server;
+}

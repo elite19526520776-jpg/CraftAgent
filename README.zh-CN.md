@@ -1,0 +1,84 @@
+# CraftAgent
+
+[English](README.md) · [工具参数与返回值](skills/craftagent/references/tools.md) · [架构](ARCHITECTURE.md)
+
+CraftAgent 让你的 AI 在获准进入的 Minecraft Java 版世界里观察、寻路、采集、合成和执行任务。Skill 指导模型决策，本地 MCP 服务通过 Mineflayer 操作真实游戏。使用客户端已有的模型，无需额外部署聊天系统或配置模型 API Key。
+
+## 安装并连接
+
+1. 安装 Node.js 24 LTS 或较新的 Node.js 22 LTS。在 CraftAgent 源码目录运行 `npm run setup`。Windows PowerShell 执行 `Copy-Item .env.example .env`，macOS 和 Linux 执行 `cp .env.example .env`。
+2. 编辑 `.env`，填写 `CRAFTAGENT_HOST`、`CRAFTAGENT_PORT`、`CRAFTAGENT_VERSION` 和 `CRAFTAGENT_USERNAME`。确认服务器允许该机器人后，设 `CRAFTAGENT_ALLOW_CONNECT=1`。修改方块需填写 `CRAFTAGENT_EDIT_AREAS`，箱桶操作需填写 `CRAFTAGENT_CONTAINERS`。见下方配置说明。
+3. 正版认证使用 `CRAFTAGENT_AUTH=microsoft`，在本机终端运行 `npm run auth`，在微软网页输入临时设备码。账号需拥有 Java 版并有服务器准入权限。设备码、账号凭证和令牌请留在本机登录流程中。
+4. 把 `craftagent-skill-v0.1.0.zip` 解压到 `$HOME/.agents/skills/`，确保最终路径是 `$HOME/.agents/skills/craftagent/SKILL.md`。也可以直接复制源码目录 `skills/craftagent`。仅在当前项目使用时，放在项目的 `.agents/skills/`。安装 Skill 只会提供操作指引，游戏连接由 MCP 进程建立。[Codex Skill 安装说明](https://learn.chatgpt.com/docs/build-skills)
+5. 把 [MCP 配置样例](examples/codex.config.toml) 合并到 `~/.codex/config.toml`。将脚本路径与 `cwd` 改为本机绝对路径。Windows 可使用 `C:/Projects/CraftAgent` 格式。Node 未加入 Codex 的 PATH 时填写 Node 可执行文件的绝对路径。[Codex MCP 配置说明](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
+6. 新建 Codex 本机会话，用 `codex mcp list` 检查注册，并输入「用 $craftagent 进入我配置的 Minecraft 世界，看看周围有什么」。连接任务成功后，`get_status` 会报告 `connected`。
+
+使用预编译包时，把 `craftagent-0.1.0.tgz` 解压到独立目录，进入解压后的 `package/`，运行 `npm ci --omit=dev` 以使用包内锁文件。将该目录用作上面的配置与 MCP 工作目录。
+
+需要在本机前台启动 MCP 时，在源码目录运行 `npm start`，或者调用 Windows 的 `scripts/start.ps1` 与 macOS/Linux 的 `sh scripts/start.sh`。进程通过 stdio 等候 MCP 请求。Codex 正常使用时会直接启动它。
+
+## 配置活动范围
+
+以下为格式示例，把坐标换成自己世界内获准编辑的区域。范围原点是本次生成位置，最大距离由 `CRAFTAGENT_RADIUS` 控制。每个维度的操作授权独立。背包、周围状态和任务摘要由游戏实时数据产生。
+
+```dotenv
+CRAFTAGENT_RADIUS=96
+CRAFTAGENT_EDIT_AREAS='[{"dimension":"overworld","min":{"x":-24,"y":-64,"z":-24},"max":{"x":24,"y":100,"z":24}}]'
+CRAFTAGENT_CONTAINERS='[{"dimension":"overworld","x":0,"y":64,"z":4}]'
+```
+
+未配置编辑区域时可观察和移动。挖掘、放置、采集及使用工作台需要匹配编辑区域。物品转移仅支持指定的单箱或木桶。更换同一地址下的存档时，修改 `CRAFTAGENT_WORLD` 以隔离本地记忆。
+
+## 建立本地测试服务器
+
+准备 Java 21+ 与对应版本的 Vanilla JAR。可从 [Minecraft 官网](https://www.minecraft.net/en-us/download/server) 获取，集成脚本也预设了两个版本的 Mojang 下载地址及 SHA-1。阅读并接受 [Minecraft EULA](https://aka.ms/MinecraftEULA) 后，在独立目录里写入 `eula.txt`，内容为 `eula=true`。用 `java -Xms256M -Xmx1024M -jar server.jar nogui` 启动。
+
+仅对专用本机测试世界，将服务器设置成如下配置并重启。
+
+```properties
+server-ip=127.0.0.1
+server-port=25565
+online-mode=false
+enforce-secure-profile=false
+gamemode=survival
+spawn-protection=0
+```
+
+在 CraftAgent 的 `.env` 设 `CRAFTAGENT_HOST=127.0.0.1`、`CRAFTAGENT_AUTH=offline`、`CRAFTAGENT_LOCAL_TEST=1`、`CRAFTAGENT_ALLOW_CONNECT=1`、`CRAFTAGENT_USERNAME=CraftAgent` 和精确版本。观察出生点，配置获准编辑的区域，并确认附近有可触及的橡木、石头和工作台空位。
+
+## 自然语言示例
+
+- 「砍 20 块橡木，以背包中新增的数量为准。」
+- 「从零开始做一把石镐，做好后检查背包。」
+- 「跟随 Alex 30 秒，然后告诉我你停在何处。」
+- 「把 5 块橡木木板存到我配置的那个箱子。」
+- 「立即停止所有任务并断开连接。」
+
+单个动作和整个任务链均可查任务 ID。采集循环、寻路、配方选择与自动进食在本地运行。夜晚和生命值由真实世界状态提供。发现低血量、低氧气、危险脚下方块或近处敌对生物时，程序会暂停常规任务，并尝试走回可达的安全点。
+
+## 兼容性和故障排查
+
+| 项目 | 支持范围 |
+| --- | --- |
+| Minecraft Java | 配置支持 1.21.4、1.21.11，逐版本实测见[验证记录](VERIFICATION.md) |
+| AI 客户端 | 提供 Codex 本地 Skill 与 stdio 配置，其他平台暂未验证 |
+| 操作系统 | 安装说明覆盖 Windows、macOS、Linux。实际执行环境见[验证记录](VERIFICATION.md) |
+| 限制 | 使用已加载区域。寻路不挖路、不搭桥。自动进食使用背包内食物。撤退依赖附近可达的安全点 |
+
+`AUTH_REQUIRED` 时运行本机登录命令。`NOT_AUTHORIZED` 时核对连接许可、维度、编辑范围和容器坐标。`NO_PATH` 时检查高度差、障碍和区块加载。`NO_RECIPE` 时核对材料与工作台。`TIMEOUT` 或取消后先查看背包和世界，已完成的游戏操作仍会保留。详细说明见[故障排查](skills/craftagent/references/troubleshooting.md)。
+
+## 开发与验证
+
+运行 `npm ci`、`npm run typecheck`、`npm run lint`、`npm test`、`npm run build`。用 `npm run test:codex-mcp` 检查当前安装的 Codex CLI。模拟测试不需要运行 Minecraft。Vanilla 集成测试会自动创建临时测试世界并通过 MCP 执行完整任务链。
+
+接受 EULA 后，在 Windows PowerShell 运行以下命令。macOS 或 Linux 使用 `CRAFTAGENT_TEST_ACCEPT_EULA=1 CRAFTAGENT_TEST_VERSION=1.21.4 npm run test:game`。
+
+```powershell
+$env:CRAFTAGENT_TEST_ACCEPT_EULA = "1"
+$env:CRAFTAGENT_TEST_VERSION = "1.21.4"
+npm run test:game
+```
+
+用 `CRAFTAGENT_TEST_VERSION=1.21.11` 重跑另一版本。可以用 `CRAFTAGENT_TEST_EULA_FILE` 指向已有同意文件，或用 `CRAFTAGENT_TEST_JAR` 指向对应的官方 JAR 缓存。测试仅在回环地址运行，并把隔离世界和日志留在 `.craftagent/` 下。
+
+运行 `npm run release:local` 生成程序包、Skill ZIP 和 SHA-256 清单。见 [MIT 许可证](LICENSE)、[贡献指南](CONTRIBUTING.md)、[安全策略](SECURITY.md)与[路线图](ROADMAP.md)。
