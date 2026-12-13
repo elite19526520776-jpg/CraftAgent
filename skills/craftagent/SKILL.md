@@ -1,6 +1,6 @@
 ---
 name: craftagent
-description: Operate an authorized Minecraft Java player through CraftAgent MCP. Use to join a world, inspect terrain or inventory, gather resources, craft tools, follow players, build cabins, save or revisit waypoints, eat, retreat, or manage authorized storage. 支持“进入我的世界”“砍橡木”“做石镐”“建木屋”“记住矿洞”“回基地”“跟着我”“把物资存箱”等游戏任务。
+description: Operate an authorized Minecraft Java player through CraftAgent MCP. Use to join a world, inspect terrain or inventory, gather resources, craft tools, follow players, farm and replant crops, breed livestock, find night shelter, level terrain and build cabins, save or revisit waypoints, eat, retreat, or manage authorized storage. 支持“进入我的世界”“砍橡木”“做石镐”“收麦补种”“自动养殖”“夜间避险”“坡地建木屋”“记住矿洞”“回基地”“跟着我”“把物资存箱”等游戏任务。
 license: MIT
 metadata:
   compatibility: Requires a locally configured CraftAgent stdio MCP server and an operator-authorized Minecraft Java Edition server.
@@ -21,6 +21,6 @@ Load only the references relevant to the current step.
 
 - [Gameplay](references/gameplay.md) for gathering, crafting, and following.
 - [Tools](references/tools.md) for parameters, results, and timing.
-- [Survival](references/survival.md) for food gathering, armor, night shelter, hazards and recovery.
+- [Survival](references/survival.md) for farming, breeding, food gathering, armor, night shelter, hazards and recovery.
 - [Building](references/building.md) for cabin inspection, construction, waypoints, and storage.
 - [Troubleshooting](references/troubleshooting.md) for authentication, paths, permission errors, and partial tasks.

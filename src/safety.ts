@@ -3,18 +3,18 @@ import type { Bot } from 'mineflayer';
 import type { Position } from './config.js';
 import { point, vector } from './session.js';
 
-const hazards = new Set(['lava', 'fire', 'soul_fire', 'magma_block', 'cactus', 'sweet_berry_bush',
+export const hazards = new Set(['lava', 'fire', 'soul_fire', 'magma_block', 'cactus', 'sweet_berry_bush',
   'powder_snow', 'campfire', 'soul_campfire']);
 const alwaysHostile = new Set(['creeper', 'zombie', 'skeleton', 'husk', 'stray', 'witch', 'phantom',
   'pillager', 'vindicator', 'bogged', 'breeze', 'warden', 'drowned', 'parched', 'slime', 'magma_cube']);
 
-export function threats(bot: Bot) {
+export function threats(bot: Bot, center = bot.entity.position) {
   const data = minecraftData(bot.version);
   return Object.values(bot.entities).filter(entity => {
     const name = entity.name;
     return entity !== bot.entity && name && (alwaysHostile.has(name) ||
       data.entitiesByName[name]?.type === 'hostile') &&
-      bot.entity.position.distanceTo(entity.position) <= (name === 'creeper' ? 9 : 7);
+      center.distanceTo(entity.position) <= (name === 'creeper' ? 9 : 7);
   });
 }
 

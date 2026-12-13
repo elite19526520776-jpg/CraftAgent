@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { Face, GameActions } from './actions.js';
 import { canEdit, type Position } from './config.js';
 import { checkAbort, Fault } from './fault.js';
+import { groundIsSafe } from './safety.js';
 import { countItem } from './observations.js';
 import { point, vector, worldDimension, type GameSession } from './session.js';
 import type { ActionContext } from './task-engine.js';
@@ -52,7 +53,7 @@ function checkOccupancy(session: GameSession, center: Position) {
   }
 }
 
-export interface CabinOptions { furnish?: boolean; fillGaps?: boolean }
+export interface CabinOptions { furnish?: boolean; fillGaps?: boolean; levelTerrain?: boolean }
 
 export function inspectCabin(session: GameSession, center: Position, material: Material, options: CabinOptions = {}) {
   const bot = session.current();
@@ -70,17 +71,39 @@ export function inspectCabin(session: GameSession, center: Position, material: M
   };
   const gaps: Position[] = [];
   const support = (block: ReturnType<typeof read>) => floors.has(block.name) || cabinMaterial.safeParse(block.name).success;
+  const cuts: { position: Position; block: string }[] = [];
+  const requireEdit = (p: Position) => {
+    if (!canEdit(session.config, worldDimension(bot), p)) throw new Fault('NOT_AUTHORIZED', { position: point(p) });
+  };
   for (const p of [...ground, vector(exit).offset(0, -1, 0)]) {
-    const block = read(p);
-    if (!support(block)) {
-      if (options.fillGaps && p.z !== exit.z && empty.has(block.name) && support(read(vector(p).offset(0, -1, 0)))) {
-        if (!canEdit(session.config, worldDimension(bot), p)) throw new Fault('NOT_AUTHORIZED', { position: p });
-        gaps.push(point(p));
-        continue;
-      }
-      throw new Fault('SITE_BLOCKED', { requirement: 'flat_floor', position: point(p), block: block.name });
+    const maxDepth = options.levelTerrain ? 3 : options.fillGaps && p.z !== exit.z ? 1 : 0;
+    const column: Position[] = [];
+    let base = vector(p);
+    while (column.length < maxDepth && empty.has(read(base).name)) {
+      requireEdit(base);
+      column.push(point(base));
+      base = base.offset(0, -1, 0);
     }
+    if (!support(read(base))) {
+      throw new Fault('SITE_BLOCKED', { requirement: 'flat_floor', position: point(base), block: read(base).name });
+    }
+    gaps.push(...column.reverse());
+    if (!options.levelTerrain || column.length) continue;
+    const mound = [];
+    for (let h = 1; h <= 2; h++) {
+      const pos = vector(p).offset(0, h, 0);
+      const block = read(pos);
+      if (!['grass_block', 'dirt'].includes(block.name) || block.entity) break;
+      requireEdit(pos);
+      mound.push({ position: point(pos), block: block.name });
+    }
+    if (mound.length && !empty.has(read(vector(p).offset(0, mound.length + 1, 0)).name)) {
+      throw new Fault('SITE_BLOCKED', { requirement: 'bare_soil', position: point(p) });
+    }
+    cuts.push(...mound.reverse());
   }
+  if (cuts.length + gaps.length > 32) throw new Fault('SITE_BLOCKED', { requirement: 'terrain_edit_limit' });
+  const trimming = new Set(cuts.map(cut => vector(cut.position).toString()));
   const shell = new Set(plan.map(step => vector(step.position).toString()));
   const doorItem = material.replace('_planks', '_door');
   const light = point(vector(center).offset(-1, 0, -1));
@@ -91,7 +114,7 @@ export function inspectCabin(session: GameSession, center: Position, material: M
   let existing = 0;
   for (const p of [...cells, exit, vector(exit).offset(0, 1, 0)]) {
     const block = read(p);
-    if (empty.has(block.name)) continue;
+    if (empty.has(block.name) || trimming.has(vector(p).toString())) continue;
     if (door && p.x === entrance.x && p.z === entrance.z && p.y <= entrance.y + 1) continue;
     if (torch && vector(light).equals(vector(p))) continue;
     if (block.name === material && shell.has(vector(p).toString())) existing++;
@@ -102,7 +125,7 @@ export function inspectCabin(session: GameSession, center: Position, material: M
   const fixtures = options.furnish ? [...(door ? [] : [doorItem]), ...(torch ? [] : ['torch'])] : [];
   const missingFixtures = fixtures.filter(name => countItem(bot, bot.registry.itemsByName[name]!.id) < 1);
   return { center, entrance, material, total: plan.length, existing, needed, available, missing: Math.max(0, needed - available),
-    gaps, door, doorItem, torch, light, missingFixtures };
+    gaps, cuts, door, doorItem, torch, light, missingFixtures };
 }
 
 export async function buildCabin(session: GameSession, game: GameActions, center: Position,
@@ -117,13 +140,45 @@ export async function buildCabin(session: GameSession, game: GameActions, center
   // Inventory updates may arrive after the block confirmation. Report verified geometry only.
   const result = (placed: number, report: typeof initial) => ({
     center, entrance: initial.entrance, material, total: initial.total, placed, filled: initial.gaps.length,
-    door: report.door, torch: report.torch
+    trimmed: initial.cuts.length, door: report.door, torch: report.torch
   });
-  if (!initial.needed && (!options.furnish || (initial.door && initial.torch))) return result(0, initial);
+  if (!initial.needed && !initial.cuts.length && (!options.furnish || (initial.door && initial.torch))) return result(0, initial);
+  // Approach from a supported edge. A generic look-at goal can end inside the hole.
+  const standBeside = async (p: Position) => {
+    const bot = session.current();
+    const base = vector(p).offset(0, center.y - p.y, 0);
+    const neighbors = [base.offset(1, 0, 0), base.offset(-1, 0, 0), base.offset(0, 0, 1), base.offset(0, 0, -1)];
+    const distance = (q: Position) => bot.entity.position.distanceTo(vector(q));
+    const options = neighbors.filter(q => session.inRange(q) && groundIsSafe(bot, q)).sort((a, b) => distance(a) - distance(b));
+    for (const q of options.slice(0, 3)) {
+      try {
+        await game.move(q, 0, context);
+        return;
+      } catch (error) {
+        checkAbort(context.signal);
+        if (!(error instanceof Fault) || error.code !== 'NO_PATH') throw error;
+      }
+    }
+    throw new Fault('NO_PATH', { requirement: 'foundation_edge', position: p });
+  };
+  for (const { position, block } of initial.cuts) {
+    checkAbort(context.signal);
+    checkOccupancy(session, center);
+    const bot = session.current();
+    const above = vector(position).offset(0, 1, 0);
+    if (!empty.has(bot.blockAt(above)?.name ?? '') ||
+      Object.values(bot.entities).some(e => e.type !== 'object' && e.name !== 'item' && e.position.floored().equals(above))) {
+      throw new Fault('SITE_BLOCKED', { position });
+    }
+    context.update({ step: 'terrain', position });
+    await game.dig(position, context, block);
+  }
   for (const gap of initial.gaps) {
     checkAbort(context.signal);
     checkOccupancy(session, center);
     context.update({ step: 'foundation', position: gap });
+    await standBeside(gap);
+    checkOccupancy(session, center);
     await game.place(material, vector(gap).offset(0, -1, 0), 'top', context);
   }
   context.update({ step: 'approach', needed: initial.needed });
@@ -132,7 +187,7 @@ export async function buildCabin(session: GameSession, game: GameActions, center
   } else await game.move(center, 0, context);
   const site = check();
   const { needed } = site;
-  if (site.gaps.length) throw new Fault('SITE_BLOCKED');
+  if (site.gaps.length || site.cuts.length) throw new Fault('SITE_BLOCKED');
   let placed = 0;
   for (const step of cabinPlan(center).plan) {
     checkAbort(context.signal);
@@ -155,7 +210,7 @@ export async function buildCabin(session: GameSession, game: GameActions, center
     }
   }
   const final = inspectCabin(session, center, material, options);
-  if (final.needed || (options.furnish && (!final.torch || !final.door))) {
+  if (final.needed || final.cuts.length || (options.furnish && (!final.torch || !final.door))) {
     throw new Fault('ACTION_FAILED', { placed, remaining: final.needed });
   }
   context.update({ step: 'verified', placed, total: final.total });

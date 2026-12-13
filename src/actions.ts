@@ -3,6 +3,7 @@ import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import minecraftData from 'minecraft-data';
 import { canEdit, canUseContainer, type Position } from './config.js';
+import { mature, produce } from './farm.js';
 import { checkAbort, Fault } from './fault.js';
 import { countItem, location } from './observations.js';
 import { craftBatches, syncWindow } from './crafting.js';
@@ -150,7 +151,7 @@ export class GameActions {
     if (anchor.stateId !== sameAnchor.stateId || !air.has(this.block(target).name) ||
       bot.entity.position.floored().equals(target) ||
       bot.entity.position.floored().offset(0, 1, 0).equals(target)) throw new Fault('ACTION_FAILED');
-    if (Object.values(bot.entities).some(entity => entity !== bot.entity && entity.type !== 'object' &&
+    if (Object.values(bot.entities).some(entity => entity !== bot.entity && entity.type !== 'object' && entity.name !== 'item' &&
       entity.position.floored().equals(target))) throw new Fault('ACTION_FAILED');
     await this.equip(item, 'hand', context);
     this.requireEdit(target);
@@ -290,7 +291,84 @@ export class GameActions {
     return { item, crafted, inventoryCount: countItem(bot, entry.id), batches };
   }
 
-  async collectFood(count: number, radius: number, context: ActionContext) {
+  async feed(animal: Bot['entity'], feed: string, context: ActionContext) {
+    const bot = this.bot;
+    const id = bot.registry.itemsByName[feed]!.id;
+    const before = countItem(bot, id);
+    const eye = bot.entity.position.offset(0, 1.62, 0);
+    const ray = animal.position.offset(0, animal.height / 2, 0).minus(eye);
+    const distance = ray.norm();
+    this.session.guard(animal.position);
+    if (!animal.isValid || bot.heldItem?.type !== id || !distance || distance > 3 ||
+      bot.world.raycast(eye, ray.scaled(1 / distance), distance - 0.1)) throw new Fault('NO_PATH');
+    await this.atomic(context, () => bot.activateEntity(animal));
+    for (let i = 0; i < 25; i++) {
+      await sleep(60, undefined, { signal: context.signal });
+      if (countItem(bot, id) === before - 1) return;
+    }
+    throw new Fault('ACTION_FAILED', { requirement: 'feed_consumption' });
+  }
+
+  private async prepareSoil(p: Vec3, item: string, valid: string[], context: ActionContext) {
+    const below = p.offset(0, -1, 0);
+    const verify = () => {
+      this.requireEdit(p);
+      this.requireEdit(below);
+      const soil = this.block(below);
+      if (this.block(p).name !== 'air' || !valid.includes(soil.name)) throw new Fault('SITE_BLOCKED');
+      return soil;
+    };
+    await this.approach(verify(), context);
+    await this.equip(item, 'hand', context);
+    const soil = verify();
+    if (!this.visibleFace(soil)) throw new Fault('NO_PATH');
+    return soil;
+  }
+
+  async till(p: Vec3, hoe: string, context: ActionContext) {
+    const soil = await this.prepareSoil(p, hoe, ['grass_block', 'dirt'], context);
+    await this.atomic(context, () => this.bot.activateBlock(soil, faces.top));
+    for (let i = 0; i < 25; i++) {
+      await sleep(60, undefined, { signal: context.signal });
+      if (this.block(soil.position).name === 'farmland') return;
+    }
+    throw new Fault('ACTION_FAILED', { requirement: 'farmland' });
+  }
+
+  async plant(p: Vec3, crop: keyof typeof produce, context: ActionContext) {
+    const bot = this.bot;
+    const soil = await this.prepareSoil(p, produce[crop].seed, ['farmland'], context);
+    await this.atomic(context, () => bot.placeBlock(soil, faces.top));
+    await this.atomic(context, () => syncWindow(bot, bot.inventory));
+    if (this.block(p).name !== crop) throw new Fault('ACTION_FAILED', { requirement: 'plant', position: point(p) });
+  }
+
+  async harvest(p: Vec3, name: keyof typeof produce, context: ActionContext) {
+    const bot = this.bot;
+    this.requireEdit(p);
+    const soil = this.block(p.offset(0, -1, 0));
+    if (soil.name !== 'farmland') throw new Fault('NO_PATH');
+    await this.approach(soil, context);
+    checkAbort(context.signal);
+    this.requireEdit(p);
+    const crop = this.block(p);
+    if (!mature(crop, name) || !bot.canDigBlock(crop) || !this.visibleFace(soil) ||
+      this.block(soil.position).name !== 'farmland') throw new Fault('NO_PATH');
+    const existing = new Set(Object.keys(bot.entities));
+    const id = bot.registry.itemsByName[produce[name].item]!.id;
+    const before = countItem(bot, id);
+    await bot.dig(crop, true, faces.top);
+    checkAbort(context.signal);
+    if (this.block(p).name !== 'air') throw new Fault('ACTION_FAILED');
+    await this.pickUp(id, p, existing, () => countItem(bot, id) > before, context);
+    const seed = bot.registry.itemsByName[produce[name].seed]!.id;
+    if (seed !== id && !countItem(bot, seed)) {
+      await this.pickUp(seed, p, existing, () => countItem(bot, seed) > 0, context);
+    }
+    await this.atomic(context, () => syncWindow(bot, bot.inventory));
+  }
+
+  async collectFood(count: number, radius: number, context: ActionContext, replant = true) {
     const bot = this.bot;
     const data = minecraftData(bot.version);
     const origin = bot.entity.position.clone();
@@ -301,6 +379,7 @@ export class GameActions {
     const total = () => delta().reduce((sum, n) => sum + n, 0);
     const tried = new Set<string>();
     let harvested = 0;
+    let replanted = 0;
     let failures = 0;
     while (total() < count && failures < 3 && tried.size < 32) {
       checkAbort(context.signal);
@@ -310,32 +389,28 @@ export class GameActions {
       if (!p) break;
       tried.add(p.toString());
       const previous = total();
+      this.requireEdit(p);
+      const crop = crops.find(name => name === this.block(p).name);
+      if (!crop) throw new Fault('SITE_BLOCKED');
       try {
-        this.requireEdit(p);
-        const soil = this.block(p.offset(0, -1, 0));
-        if (soil.name !== 'farmland') throw new Fault('NO_PATH');
-        await this.approach(soil, context);
-        checkAbort(context.signal);
-        this.requireEdit(p);
-        const crop = this.block(p);
-        if (!ripe(crop) || !bot.canDigBlock(crop) || !this.visibleFace(soil)) throw new Fault('NO_PATH');
-        const existing = new Set(Object.keys(bot.entities));
-        const id = food[ids.indexOf(crop.type)]!;
-        await bot.dig(crop, true, faces.top);
-        checkAbort(context.signal);
-        if (this.block(p).type === crop.type) throw new Fault('ACTION_FAILED');
+        await this.harvest(p, crop, context);
         harvested++;
-        await this.pickUp(id, p, existing, () => total() > previous, context);
-        await this.atomic(context, () => syncWindow(bot, bot.inventory));
       } catch (error) {
         checkAbort(context.signal);
         if (!(error instanceof Fault) || !['NO_PATH', 'NOT_FOUND'].includes(error.code)) throw error;
+        failures++;
+        continue;
+      }
+      if (replant) {
+        context.update({ step: 'replant', harvested, replanted, position: point(p) });
+        await this.plant(p, crop, context);
+        replanted++;
       }
       failures = total() > previous ? 0 : failures + 1;
       context.update({ step: 'food', harvested, collected: total(), requested: count });
     }
     const items = delta().flatMap((n, i) => n ? [{ item: data.items[food[i]!]!.name, count: n }] : []);
-    const result = { harvested, collected: total(), requested: count, items };
+    const result = { harvested, replanted, collected: total(), requested: count, items };
     if (total() < count) throw new Fault(failures >= 3 ? 'NO_PATH' : 'NOT_FOUND', result);
     return result;
   }

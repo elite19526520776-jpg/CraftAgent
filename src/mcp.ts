@@ -1,6 +1,7 @@
 import { McpServer, type CallToolResult } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { itemName, playerName, positionSchema } from './config.js';
+import { itemName, penName, playerName, plotSchema, positionSchema } from './config.js';
+import { inspectFarm, livestock, tendFarm } from './farm.js';
 import type { Controller } from './controller.js';
 import { buildCabin, cabinMaterial, inspectCabin } from './cabin.js';
 import { waypointKind, waypointName } from './memory.js';
@@ -17,7 +18,8 @@ const face = z.enum(['top', 'bottom', 'north', 'south', 'east', 'west']);
 const slot = z.enum(['hand', 'off-hand', 'head', 'torso', 'legs', 'feet']);
 const target = z.strictObject({ position: positionSchema });
 const cabin = z.strictObject({ center: positionSchema, material: cabinMaterial.default('oak_planks'),
-  furnish: z.boolean().default(false), fillGaps: z.boolean().default(false) });
+  furnish: z.boolean().default(false), fillGaps: z.boolean().default(false), levelTerrain: z.boolean().default(false) });
+const pen = z.strictObject({ pen: penName });
 const named = z.strictObject({ name: waypointName });
 const scan = z.strictObject({
   center: positionSchema.optional(), name: itemName.optional(),
@@ -26,7 +28,9 @@ const scan = z.strictObject({
 const actions = {
   move_to: target.extend({ radius: z.number().int().min(0).max(8).default(1) }),
   go_to_waypoint: named,
-  collect_food: z.strictObject({ count: z.number().int().min(1).max(32).default(1), radius }),
+  farm_plot: plotSchema,
+  breed_animals: pen,
+  collect_food: z.strictObject({ count: z.number().int().min(1).max(32).default(1), radius, replant: z.boolean().default(true) }),
   equip_armor: empty,
   seek_shelter: z.strictObject({ radius: z.number().int().min(4).max(24).default(16) }),
   cross_cabin: z.strictObject({ center: positionSchema, direction: z.enum(['enter', 'exit']) }),
@@ -49,6 +53,8 @@ const actions = {
 const step = z.discriminatedUnion('action', [
   actions.move_to.extend({ action: z.literal('move_to') }),
   actions.go_to_waypoint.extend({ action: z.literal('go_to_waypoint') }),
+  actions.farm_plot.extend({ action: z.literal('farm_plot') }),
+  actions.breed_animals.extend({ action: z.literal('breed_animals') }),
   actions.collect_food.extend({ action: z.literal('collect_food') }),
   actions.equip_armor.extend({ action: z.literal('equip_armor') }),
   actions.seek_shelter.extend({ action: z.literal('seek_shelter') }),
@@ -83,7 +89,7 @@ function withProgress(context: ActionContext, index: number, action: string): Ac
 }
 
 export function createMcp(controller: Controller) {
-  const server = new McpServer({ name: 'craftagent', version: '0.3.0' }, {
+  const server = new McpServer({ name: 'craftagent', version: '0.4.0' }, {
     instructions: 'Operate only the locally authorized Minecraft world. Actions return a task ID. Poll get_task_status every 2–5 seconds. After failure, inspect actual game state before retrying.',
     maxToolInputElements: 160
   });
@@ -109,7 +115,9 @@ export function createMcp(controller: Controller) {
     switch (command.action) {
       case 'move_to': return game.move(command.position, command.radius, context);
       case 'go_to_waypoint': return controller.goToWaypoint(command.name, context);
-      case 'collect_food': return game.collectFood(command.count, command.radius, context);
+      case 'farm_plot': return tendFarm(controller.session, game, command, context);
+      case 'breed_animals': return controller.breedPen(command.pen, context);
+      case 'collect_food': return game.collectFood(command.count, command.radius, context, command.replant);
       case 'equip_armor': return game.equipArmor(context);
       case 'seek_shelter': return seekShelter(controller.session, game, command.radius, context);
       case 'cross_cabin': return game.crossDoor(command.center, command.direction === 'enter', context);
@@ -155,7 +163,15 @@ export function createMcp(controller: Controller) {
   register('get_time', 'Read current in-game day and day ticks.', empty, () => gameTime(bot()), true);
   register('inspect_cabin', 'Check a 5×5 cabin site at floor standing height, south exit and plank shortfall. Makes no edits.',
     cabin, args => inspectCabin(controller.session, args.center, args.material, args), true);
-  enqueue('collect_food', 'Gather mature carrots, potatoes and beetroots in edit areas. Does not replant.',
+  register('inspect_farm', 'Check a plot at crop height extending east and south, seeds and hoe. No edits.',
+    plotSchema, args => inspectFarm(controller.session, args), true);
+  register('inspect_pen', 'Count visible adults and young and check feed for a locally authorized pen.',
+    pen, args => livestock(controller.session, controller.pen(args.pen)).summary, true);
+  enqueue('farm_plot', 'Plant, harvest and replant one plot. Set till to hoe bare grass or dirt.',
+    actions.farm_plot, a => ({ action: 'farm_plot', ...a }), 240, true);
+  enqueue('breed_animals', 'Feed one adult pair in an authorized pen and wait for a new young animal.',
+    actions.breed_animals, a => ({ action: 'breed_animals', ...a }), 60, true);
+  enqueue('collect_food', 'Gather mature carrots, potatoes and beetroots in edit areas. Replants by default. Count is net gain.',
     actions.collect_food, a => ({ action: 'collect_food', ...a }), 120, true);
   enqueue('equip_armor', 'Equip better armor from inventory. Preserve enchanted worn pieces.',
     actions.equip_armor, () => ({ action: 'equip_armor' }), 15);

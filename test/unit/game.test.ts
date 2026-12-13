@@ -6,11 +6,12 @@ import type { Bot } from 'mineflayer';
 import minecraftData from 'minecraft-data';
 import { Vec3 } from 'vec3';
 import { describe, expect, it, vi } from 'vitest';
-import { loadConfig } from '../../src/config.js';
+import { loadConfig, plotSchema } from '../../src/config.js';
+import { breed, inspectFarm, livestock, tendFarm } from '../../src/farm.js';
 import { harvestTool, type Block } from '../../src/actions.js';
 import { buildCabin, cabinPlan, inspectCabin } from '../../src/cabin.js';
 import { Fault } from '../../src/fault.js';
-import { covered, night, ripe, seekShelter, upgrade } from '../../src/survival.js';
+import { covered, shelterQuality, night, ripe, seekShelter, upgrade } from '../../src/survival.js';
 import { Controller } from '../../src/controller.js';
 import { assessDanger, retreatTarget } from '../../src/safety.js';
 import { health, inventory, location } from '../../src/observations.js';
@@ -34,6 +35,7 @@ function gameFixture() {
     const type = data.blocksByName[name]!.id;
     return { name, type, stateId: type, position, boundingBox: name === 'air' ? 'empty' : 'block',
       shapes: name === 'air' ? [] : [[0, 0, 0, 1, 1, 1]],
+      getProperties: () => ({ age: position.x === 0 ? 7 : 1 }),
       canHarvest: () => true, digTime: () => 1000, diggable: name !== 'air', entity: null };
   };
   const slots: Record<number, ReturnType<typeof stack>> = {};
@@ -75,6 +77,139 @@ function gameFixture() {
   return { bot, fake, controller, events, patches, stack, items };
 }
 
+describe('bounded farming and husbandry', () => {
+  const plot = plotSchema.parse({ origin, crop: 'wheat', width: 2 });
+  const pen = { name: 'dairy', species: 'cow', dimension: 'overworld', center: origin,
+    radius: 4, limit: 3, auto: true } as const;
+
+  it('preflights the entire plot, replants only mature crops and leaves the next seedling', async () => {
+    const { controller, patches, fake } = gameFixture();
+    await controller.session.start(ctx().signal);
+    for (const x of [0, 1]) {
+      patches.set(origin.offset(x, 0, 0).toString(), 'wheat');
+      patches.set(origin.offset(x, -1, 0).toString(), 'farmland');
+    }
+    const { session, actions } = controller;
+    await expect(tendFarm(session, actions, { ...plot, width: 3 }, ctx())).rejects.toMatchObject({ code: 'SITE_BLOCKED' });
+    expect(fake.dig).not.toHaveBeenCalled();
+    expect(inspectFarm(session, plot)).toMatchObject({ ripe: 1, growing: 1 });
+    const harvest = vi.spyOn(actions, 'harvest').mockResolvedValue();
+    const plant = vi.spyOn(actions, 'plant').mockResolvedValue();
+    await expect(tendFarm(session, actions, plot, ctx())).resolves.toMatchObject({ harvested: 1, replanted: 1, skipped: 1 });
+    expect(harvest).toHaveBeenCalledOnce();
+    expect(plant).toHaveBeenCalledOnce();
+    expect(plant.mock.calls[0]![0]).toEqual(origin);
+  });
+
+  it('stops without hoe, seed or soil grant and honors cancellation', async () => {
+    const { controller, patches, stack, items } = gameFixture();
+    const { session, actions } = controller;
+    await session.start(ctx().signal);
+    const single = { ...plot, width: 1, till: true };
+    patches.set(origin.offset(0, -1, 0).toString(), 'dirt');
+    await expect(tendFarm(session, actions, single, ctx())).rejects.toMatchObject({ details: { requirement: 'hoe' } });
+    items.push(stack('iron_hoe', 1));
+    await expect(tendFarm(session, actions, single, ctx())).rejects.toMatchObject({ details: { requirement: 'wheat_seeds' } });
+    controller.config.areas[0]!.min.y = 64;
+    expect(() => inspectFarm(session, single)).toThrowError(expect.objectContaining({ code: 'NOT_AUTHORIZED' }));
+    const signal = AbortSignal.abort(new Fault('CANCELLED'));
+    await expect(tendFarm(session, actions, single, { ...ctx(), signal })).rejects.toMatchObject({ code: 'CANCELLED' });
+  });
+
+  it('counts only visible in-pen animals and refuses unlisted, full, or understocked pens', async () => {
+    const { controller, fake } = gameFixture();
+    await controller.session.start(ctx().signal);
+    const key = data.entitiesByName.cow!.metadataKeys!.indexOf('baby');
+    const cow = (id: number, x: number, baby = false) => ({
+      id, name: 'cow', isValid: true, position: origin.offset(x, 0, 0), metadata: { [key]: baby }
+    });
+    Object.assign(fake.entities, { 1: cow(1, 1), 2: cow(2, 2), 3: cow(3, 3, true), 4: cow(4, 5) });
+    expect(() => controller.pen('dairy')).toThrowError(expect.objectContaining({ code: 'NOT_AUTHORIZED' }));
+    expect(livestock(controller.session, pen).summary).toMatchObject({ adults: 2, young: 1, feed: 'wheat' });
+    await expect(breed(controller.session, controller.actions, pen, ctx())).rejects.toMatchObject({ code: 'PEN_FULL' });
+    delete fake.entities[3];
+    await expect(breed(controller.session, controller.actions, pen, ctx())).rejects.toMatchObject({
+      code: 'NOT_FOUND', details: { requirement: 'wheat' }
+    });
+  });
+
+  it('keeps the cooldown after cancellation and only counts a new baby inside the pen', async () => {
+    const { controller, fake, stack, items } = gameFixture();
+    controller.config.pens.push({ ...pen, auto: false });
+    await controller.session.start(ctx().signal);
+    items.push(stack('wheat', 2));
+    const adult = (id: number) => ({ id, name: 'cow', isValid: true, position: origin.offset(id, 0, 0), metadata: [] });
+    Object.assign(fake.entities, { 1: adult(1), 2: adult(2) });
+    const feed = vi.spyOn(controller.actions, 'feed').mockResolvedValue();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const clock = Date.now();
+      const cancel = new AbortController();
+      const action = ctx();
+      action.update = progress => {
+        if (progress.step === 'confirm_birth') cancel.abort(new Fault('CANCELLED'));
+      };
+      await expect(controller.breedPen('dairy', { ...action, signal: cancel.signal })).rejects.toThrow();
+      expect(feed).toHaveBeenCalledTimes(2);
+      await expect(controller.breedPen('dairy', ctx())).rejects.toMatchObject({ code: 'COOLDOWN' });
+      vi.setSystemTime(clock + 316_000);
+      const outside = { ...adult(3), position: origin.offset(6, 0, 0) };
+      const key = data.entitiesByName.cow!.metadataKeys!.indexOf('baby');
+      const verify = ctx();
+      verify.update = progress => {
+        if (progress.step === 'confirm_birth') Object.assign(fake.entities, {
+          3: { ...outside, metadata: { [key]: true } },
+          4: { ...adult(4), position: origin, metadata: { [key]: true } }
+        });
+      };
+      await expect(controller.breedPen('dairy', verify)).resolves.toMatchObject({
+        fed: 2, newbornObserved: true, young: 1, position: { x: 0, y: 64, z: 0 }
+      });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('does not report breeding when food was used but no young animal appeared', async () => {
+    const { controller, fake, items, stack } = gameFixture();
+    await controller.session.start(ctx().signal);
+    items.push(stack('wheat', 2));
+    const adult = (id: number) => ({ id, name: 'cow', isValid: true, position: origin.offset(id, 0, 0), metadata: [] });
+    Object.assign(fake.entities, { 1: adult(1), 2: adult(2) });
+    vi.spyOn(controller.actions, 'feed').mockResolvedValue();
+    await expect(breed(controller.session, controller.actions, pen, ctx())).rejects.toMatchObject({
+      code: 'ACTION_FAILED', details: { requirement: 'newborn_not_observed', fed: 2 }
+    });
+  }, 25_000);
+
+  it('runs only opted-in daytime work, gives it a task ID and respects the scan interval', async () => {
+    const { controller, patches, items, stack, events, fake } = gameFixture();
+    controller.config.farm = { ...plot, dimension: 'overworld', width: 1 };
+    controller.config.pens.push(pen);
+    patches.set(origin.offset(0, -1, 0).toString(), 'farmland');
+    items.push(stack('wheat_seeds', 1));
+    const plant = vi.spyOn(controller.actions, 'plant').mockImplementation(async p => {
+      patches.set(p.toString(), 'wheat');
+    });
+    await controller.session.start(ctx().signal);
+    const now = vi.spyOn(Date, 'now');
+    try {
+      const start = Date.now();
+      fake.time.timeOfDay = 14000;
+      now.mockReturnValue(start + 500);
+      events.emit('physicsTick');
+      expect(controller.status().automatic.farm).toBeUndefined();
+      fake.time.timeOfDay = 500;
+      now.mockReturnValue(start + 1000);
+      events.emit('physicsTick');
+      await vi.waitFor(() => expect(controller.tasks.busy).toBe(false));
+      expect(controller.tasks.get(controller.status().automatic.farm!).state).toBe('succeeded');
+      patches.delete(origin.toString());
+      now.mockReturnValue(start + 50_000);
+      events.emit('physicsTick');
+      expect(plant).toHaveBeenCalledOnce();
+    } finally { now.mockRestore(); }
+  });
+});
+
 describe('survival routines', () => {
   it('filters immature crops and non-food blocks', () => {
     const crop = (name: string, age: number) => ({ name, getProperties: () => ({ age }) } as unknown as Block);
@@ -114,12 +249,55 @@ describe('survival routines', () => {
     }
     expect(covered(controller.session, origin)).toBe(true);
     await expect(seekShelter(controller.session, controller.actions, 4, ctx())).resolves.toMatchObject({ moved: false });
+    patches.set(origin.offset(1, 0, 1).toString(), 'lava');
+    expect(shelterQuality(controller.session, origin)).toBeUndefined();
+    patches.delete(origin.offset(1, 0, 1).toString());
+    fake.entities.creeper = { name: 'creeper', position: origin.offset(4, 0, 0) };
+    expect(shelterQuality(controller.session, origin)).toBeUndefined();
+    delete fake.entities.creeper;
     patches.delete(origin.offset(0, 2, 0).toString());
     const cancel = new AbortController();
     const seeking = seekShelter(controller.session, controller.actions, 4, { ...ctx(), signal: cancel.signal });
     cancel.abort(new Fault('CANCELLED'));
     await expect(seeking).rejects.toMatchObject({ code: 'CANCELLED' });
     expect(fake.pathfinder.goto).not.toHaveBeenCalled();
+  });
+
+  it('tries a second shelter if the preferred lit site is unreachable', async () => {
+    const { controller, patches, fake } = gameFixture();
+    await controller.session.start(ctx().signal);
+    patches.clear();
+    for (const x of [-4, 6]) {
+      for (const { position } of cabinPlan(origin.offset(x, 0, 0)).plan) {
+        patches.set(new Vec3(position.x, position.y, position.z).toString(), 'oak_planks');
+      }
+    }
+    patches.set(origin.offset(5, 0, -1).toString(), 'torch');
+    const move = vi.spyOn(controller.actions, 'move').mockRejectedValueOnce(new Fault('NO_PATH'));
+    await expect(seekShelter(controller.session, controller.actions, 8, ctx())).resolves.toMatchObject({
+      covered: true, moved: true, lit: false, position: { x: -3 }
+    });
+    expect(move.mock.calls[0]![0].x).toBeGreaterThanOrEqual(5);
+    expect(fake.entity.position.x).toBe(-3);
+    expect(move).toHaveBeenCalledTimes(2);
+  });
+
+  it('orders deep supports bottom-up and trims only supported bare soil from the top', async () => {
+    const { controller, patches } = gameFixture();
+    await controller.session.start(ctx().signal);
+    controller.config.areas[0]!.min.y = 60;
+    patches.clear();
+    for (const y of [63, 62, 61]) patches.set(new Vec3(1, y, 1).toString(), 'air');
+    patches.set(origin.toString(), 'dirt');
+    patches.set(origin.offset(0, 1, 0).toString(), 'grass_block');
+    const check = () => inspectCabin(controller.session, origin, 'oak_planks', { levelTerrain: true });
+    expect(() => inspectCabin(controller.session, origin, 'oak_planks', { fillGaps: true })).toThrow();
+    expect(check().gaps.map(p => p.y)).toEqual([61, 62, 63]);
+    expect(check().cuts.map(c => c.position.y)).toEqual([65, 64]);
+    patches.set(origin.offset(0, 1, 0).toString(), 'chest');
+    expect(check).toThrow();
+    patches.set(new Vec3(1, 60, 1).toString(), 'air');
+    expect(check).toThrow();
   });
 
   it('requires separate ground permission and all accessories before beginning work', async () => {

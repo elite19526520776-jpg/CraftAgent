@@ -2,7 +2,7 @@ import type { Bot } from 'mineflayer';
 import type { Block, GameActions } from './actions.js';
 import { canEdit, type Position } from './config.js';
 import { checkAbort, Fault } from './fault.js';
-import { groundIsSafe } from './safety.js';
+import { groundIsSafe, hazards, threats } from './safety.js';
 import { point, vector, worldDimension, type GameSession } from './session.js';
 import type { ActionContext } from './task-engine.js';
 
@@ -56,10 +56,34 @@ export function covered(session: GameSession, at: Position) {
   return axes.filter(([x, z]) => [1, 2].some(d => solid(x * d, 0, z * d) && solid(x * d, 1, z * d))).length >= 3;
 }
 
+export function shelterQuality(session: GameSession, target: ReturnType<typeof vector>) {
+  if (!covered(session, target)) return;
+  const bot = session.current();
+  if (threats(bot, target.offset(0.5, 0, 0.5)).length || Object.values(bot.entities).some(e =>
+    e !== bot.entity && e.type === 'player' && e.position.floored().equals(target))) return;
+  let lit = (bot.blockAt(target, false)?.light ?? 0) > 0;
+  for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) for (let y = -1; y <= 1; y++) {
+    const block = bot.blockAt(target.offset(x, y, z), false);
+    if (!block || hazards.has(block.name)) return;
+    if (['torch', 'wall_torch', 'lantern', 'glowstone'].includes(block.name)) lit = true;
+  }
+  const door = target.offset(0, 0, 2);
+  const top = door.offset(0, 1, 0);
+  const lower = bot.blockAt(door);
+  const upper = bot.blockAt(top);
+  const hasDoor = Boolean(lower && /^(oak|dark_oak|birch|spruce)_door$/.test(lower.name));
+  if (hasDoor && (!lower || upper?.name !== lower.name || lower.getProperties().powered ||
+    lower.getProperties().half !== 'lower' || upper.getProperties().half !== 'upper' ||
+    !['north', 'south'].includes(String(lower.getProperties().facing)) ||
+    ![door, top].every(p => session.inRange(p) && canEdit(session.config, worldDimension(bot), p)))) return;
+  return { lit, hasDoor };
+}
+
 export async function seekShelter(session: GameSession, game: GameActions, radius: number, context: ActionContext) {
   const bot = session.current();
   const origin = bot.entity.position.floored();
-  if (covered(session, origin)) return { position: point(origin), covered: true, moved: false };
+  const here = shelterQuality(session, origin);
+  if (here) return { position: point(origin), covered: true, moved: false, ...here };
   const candidates = [];
   // Restrict the vertical slice and yield between rows to keep stop requests responsive.
   for (let x = -radius; x <= radius; x++) {
@@ -69,30 +93,39 @@ export async function seekShelter(session: GameSession, game: GameActions, radiu
     for (let z = -radius; z <= radius; z++) {
       for (let y = -3; y <= 3; y++) {
         const p = origin.offset(x, y, z);
-        if (origin.distanceTo(p) <= radius && covered(session, p)) candidates.push(p);
+        const distance = origin.distanceTo(p);
+        if (distance > radius) continue;
+        const quality = shelterQuality(session, p);
+        if (!quality) continue;
+        const score = (quality.lit ? 14 : 0) + (quality.hasDoor ? 6 : 0) - distance - Math.abs(y);
+        candidates.push({ target: p, score });
       }
     }
   }
-  candidates.sort((a, b) => origin.distanceTo(a) - origin.distanceTo(b));
+  candidates.sort((a, b) => b.score - a.score);
+  // A single building may have multiple covered cells. Try distinct sites before nearby tiles.
+  const sites: typeof candidates = [];
+  for (const candidate of candidates) {
+    if (sites.every(site => site.target.distanceTo(candidate.target) >= 4)) sites.push(candidate);
+    if (sites.length === 3) break;
+  }
+  const fallback = candidates.filter(candidate => !sites.includes(candidate));
   let attempts = 0;
-  for (const target of candidates.slice(0, 3)) {
+  for (const { target } of [...sites, ...fallback].slice(0, 3)) {
     checkAbort(context.signal);
-    context.update({ step: 'shelter', attempt: ++attempts, position: point(target) });
+    const quality = shelterQuality(session, target);
+    if (!quality) continue;
+    context.update({ step: 'shelter', attempt: ++attempts, position: point(target), ...quality });
     try {
-      const door = target.offset(0, 0, 2);
-      const block = bot.blockAt(door);
-      if (block && /^(oak|dark_oak|birch|spruce)_door$/.test(block.name) &&
-        canEdit(session.config, worldDimension(bot), door)) {
-        await game.crossDoor(target, true, context);
-      } else {
-        await game.move(target, 0, context);
-      }
-      if (covered(session, target) && bot.entity.position.floored().equals(target)) {
-        return { position: point(target), covered: true, moved: true };
+      if (quality.hasDoor) await game.crossDoor(target, true, context);
+      else await game.move(target, 0, context);
+      const arrived = shelterQuality(session, target);
+      if (arrived && bot.entity.position.floored().equals(target)) {
+        return { position: point(target), covered: true, moved: true, ...arrived };
       }
     } catch (error) {
       checkAbort(context.signal);
-      if (!(error instanceof Fault) || error.code !== 'NO_PATH') throw error;
+      if (!(error instanceof Fault) || !['SITE_BLOCKED', 'NO_PATH', 'NOT_FOUND'].includes(error.code)) throw error;
     }
   }
   throw new Fault(attempts ? 'NO_PATH' : 'NOT_FOUND', { requirement: 'reachable_cover', attempts });

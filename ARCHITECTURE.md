@@ -31,6 +31,14 @@ The idle monitor dispatches jobs through the same task engine. Emergency stop an
 
 Cabin construction optionally fills supported shallow gaps and installs a matching wooden door and torch. The initial inspection checks all required items before changing terrain. The shell count stays separate from ground repairs and accessories.
 
+## Farm, terrain and shelter routines
+
+`src/farm.ts` plans a serpentine traversal of one crop at a time. It validates the whole plot before the first change and checks cells again before working. `GameActions` verifies crop age, soil and planting results. A net inventory delta is distinct from the number of plants harvested. Pens use a separate local grant. The controller rate-limits each pen and records an observed newborn only after two feed consumptions and a new nearby baby entity.
+
+The controller runs optional daytime jobs through the same serialized task engine and suppresses repeated failures. At night, idle checks look for lost cover every 15 seconds. Candidates are filtered by geometry, hazards, occupancy and hostile proximity, then ranked by light, door access and travel distance.
+
+Terrain leveling checks the full edit budget and supply before construction. It removes only authorized bare soil from above, fills supported columns from below and validates the site again before building the shell. There is no rollback of world edits.
+
 The optional loopback HTTP server in `src/dashboard.ts` exposes static files from `dashboard/` and a bounded read-only snapshot. The browser polls once per second. It receives no task inputs, raw results, labels, server address, account, chat or command channel. Stdio remains the sole MCP transport.
 
 ## Error and verification boundaries

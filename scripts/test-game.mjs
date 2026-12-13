@@ -136,6 +136,8 @@ try {
   await serverLog(/Done \([^)]+\)!/, 0, 240_000);
   await command('setworldspawn 0 -60 0', /Set the (?:world )?spawn point/i);
   const respawnRadius = version === '1.21.4' ? 'spawnRadius' : 'minecraft:respawn_radius';
+  const growth = version === '1.21.4' ? 'randomTickSpeed' : 'minecraft:random_tick_speed';
+  await command('gamerule ' + growth + ' 0', /game\s*rule.*(?:now set|updated)/i);
   await command('gamerule ' + respawnRadius + ' 0', /game\s*rule.*(?:now set|updated)/i);
   const spawning = version === '1.21.4' ? 'doMobSpawning' : 'minecraft:spawn_mobs';
   await command('gamerule ' + spawning + ' false', /game\s*rule.*(?:now set|updated)/i);
@@ -151,7 +153,7 @@ try {
   await command('setblock 0 -60 4 minecraft:barrel', /Changed the block/);
   const dashboardPort = await allocatePort();
   const state = async () => (await fetch('http://127.0.0.1:' + dashboardPort + '/state')).json();
-  client = new Client({ name: 'craftagent-game-test', version: '0.3.0' });
+  client = new Client({ name: 'craftagent-game-test', version: '0.4.0' });
   await client.connect(new StdioClientTransport({
     command: process.execPath, args: [resolve('dist/main.js')], cwd: work,
     env: {
@@ -161,11 +163,13 @@ try {
       CRAFTAGENT_RADIUS: '64', CRAFTAGENT_AUTO_SHELTER: '1', CRAFTAGENT_AUTO_ARMOR: '1',
       CRAFTAGENT_DASHBOARD_PORT: String(dashboardPort), CRAFTAGENT_AUTO_FOOD: '1', CRAFTAGENT_AUTO_EAT: '1',
       CRAFTAGENT_EDIT_AREAS: JSON.stringify([{ dimension: 'overworld', min: xyz(-25, -64, -24), max: xyz(28, -45, 24) }]),
+      CRAFTAGENT_PENS: JSON.stringify([{ dimension: 'overworld', name: 'dairy', center: xyz(0, -60, -8),
+        species: 'cow', radius: 4, limit: 3 }]),
       CRAFTAGENT_CONTAINERS: JSON.stringify([{ dimension: 'overworld', ...xyz(0, -60, 4) }])
     }
   }));
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 35);
+  assert.equal(tools.length, 39);
   await complete('connect');
   assert.deepEqual((await call('get_inventory')).items, []);
   const snapshot = await call('get_surroundings');
@@ -174,6 +178,43 @@ try {
   await sleep(500);
   const home = await call('save_waypoint', { name: '基地', kind: 'base' });
   assert.deepEqual(home.waypoint.position, xyz(0, -60, 0));
+  const plot = { origin: xyz(1, -60, -2), width: 3, length: 1, crop: 'wheat', till: true };
+  await command('fill 1 -61 -2 2 -61 -2 minecraft:farmland[moisture=7]', /Successfully filled/);
+  await command('setblock 1 -60 -2 minecraft:wheat[age=7]', /Changed the block/);
+  await command('setblock 2 -60 -2 minecraft:wheat[age=1]', /Changed the block/);
+  await command(`give ${botName} minecraft:wooden_hoe`, /Gave/);
+  await command(`give ${botName} minecraft:wheat_seeds 5`, /Gave/);
+  await sleep(350);
+  const field = await call('inspect_farm', plot);
+  assert.deepEqual([field.ripe, field.growing, field.untilled], [1, 1, 1]);
+  const farm = await complete('farm_plot', plot);
+  assert.deepEqual([farm.harvested, farm.replanted, farm.tilled, farm.planted, farm.skipped], [1, 1, 1, 1, 1]);
+  await command('execute if block 1 -60 -2 minecraft:wheat[age=0]', /Test passed/);
+  await command('execute if block 2 -60 -2 minecraft:wheat[age=1]', /Test passed/);
+  await command('execute if block 3 -60 -2 minecraft:wheat[age=0]', /Test passed/);
+  assert.equal((await complete('farm_plot', plot)).skipped, 3);
+
+  await command('fill -2 -60 -10 2 -59 -6 minecraft:stone_bricks', /Successfully filled/);
+  await command('fill -1 -60 -9 1 -59 -7 minecraft:air', /Successfully filled/);
+  await command('fill 0 -60 -6 0 -59 -6 minecraft:air', /Successfully filled/);
+  await sleep(300);
+  await complete('move_to', { position: xyz(0, -60, -7), radius: 0 });
+  await command('fill 0 -60 -6 0 -59 -6 minecraft:stone_bricks', /Successfully filled/);
+  await command('summon minecraft:cow -0.5 -60 -8.5 {PersistenceRequired:1b}', /Summoned/);
+  await command('summon minecraft:cow 1.5 -60 -8.5 {PersistenceRequired:1b}', /Summoned/);
+  await command(`give ${botName} minecraft:wheat 2`, /Gave/);
+  await sleep(400);
+  const pen = { pen: 'dairy' };
+  assert.equal((await call('inspect_pen', pen)).adults, 2);
+  const calf = await complete('breed_animals', pen);
+  assert.ok(calf.newbornObserved && calf.fed === 2 && calf.young === 1);
+  await command('execute if entity @e[type=minecraft:cow]', /Test passed[,.] count: 3/i);
+  await command('fill 0 -60 -6 0 -59 -6 minecraft:air', /Successfully filled/);
+  await command(`clear ${botName}`, /Removed/);
+  await sleep(400);
+  await complete('go_to_waypoint', { name: '基地' });
+  await command('fill 0 -60 -6 0 -59 -6 minecraft:stone_bricks', /Successfully filled/);
+  assert.deepEqual((await call('get_inventory')).items, []);
   await command('fill -5 -61 2 -3 -61 2 minecraft:farmland[moisture=7]', /Successfully filled/);
   await command('setblock -3 -60 2 minecraft:carrots[age=0]', /Changed the block/);
   await command('setblock -5 -60 2 minecraft:carrots[age=7]', /Changed the block/);
@@ -181,7 +222,8 @@ try {
   const food = await complete('collect_food', { count: 1 });
   assert.ok(food.items.some(item => item.item === 'carrot' && item.count > 0));
   await command('execute if block -3 -60 2 minecraft:carrots', /Test passed/);
-  await command('execute if block -5 -60 2 minecraft:air', /Test passed/);
+  assert.equal(food.replanted, 1);
+  await command('execute if block -5 -60 2 minecraft:carrots[age=0]', /Test passed/);
   await command(`clear ${botName} minecraft:carrot`, /Removed/);
   await command('setblock -4 -60 2 minecraft:potatoes[age=7]', /Changed the block/);
   await command('difficulty normal', /difficulty/i);
@@ -228,18 +270,23 @@ try {
   assert.equal((await call('get_inventory')).armor.head, 'iron_helmet');
   assert.equal((await state()).game.armor.head, 'iron_helmet');
   await command(`execute if items entity ${botName} armor.head minecraft:iron_helmet`, /Test passed/);
-  const site = { center: xyz(-8, -60, -4), fillGaps: true };
-  await command('setblock -6 -61 -2 minecraft:air', /Changed the block/);
+  const site = { center: xyz(-8, -60, -4), levelTerrain: true };
+  await command('fill -7 -62 -2 -6 -61 -2 minecraft:air', /Successfully filled/);
+  await command('setblock -6 -61 -3 minecraft:air', /Changed the block/);
+  await command('setblock -10 -60 -6 minecraft:grass_block', /Changed the block/);
   await sleep(300);
   const preview = await call('inspect_cabin', site);
-  assert.equal(preview.needed, 56);
+  assert.equal(preview.needed, 60);
+  assert.equal(preview.cuts.length, 1);
   assert.ok(preview.missing > 0);
   // Supply only the additional building materials after the empty-inventory progression check.
   await command(`give ${botName} minecraft:oak_planks ${preview.missing}`, /Gave/);
   await sleep(500);
   const built = await complete('start_task', { task: 'build_cabin', ...site });
   assert.equal(built.placed, 55);
-  assert.equal(built.filled, 1);
+  assert.equal(built.filled, 5);
+  assert.equal(built.trimmed, 1);
+  await command('execute if block -7 -62 -2 minecraft:oak_planks', /Test passed/);
   await command('execute if block -6 -61 -2 minecraft:oak_planks', /Test passed/);
   assert.equal(built.total, 55);
   assert.equal('available' in built, false);
@@ -264,9 +311,14 @@ try {
   const returned = await complete('go_to_waypoint', { name: '基地' });
   assert.equal(Math.floor(returned.x), 0);
   assert.equal(Math.floor(returned.z), 0);
+  await command('fill 3 -60 -7 7 -58 -3 minecraft:stone', /Successfully filled/);
+  await command('fill 4 -60 -6 6 -59 -4 minecraft:air', /Successfully filled/);
+  await command('fill 5 -60 -3 5 -59 -3 minecraft:air', /Successfully filled/);
+  await sleep(400);
   await command('time set midnight', /Set the time/);
   const shelter = await waitAutomatic('shelter');
-  assert.ok(shelter.covered && shelter.moved);
+  assert.ok(shelter.covered && shelter.moved && shelter.lit && shelter.hasDoor);
+  assert.deepEqual(shelter.position, site.center);
   await command('execute if block -8 -60 -2 minecraft:oak_door[half=lower,open=false]', /Test passed/);
   await command('time set day', /Set the time/);
   await complete('cross_cabin', { center: site.center, direction: 'exit' });
@@ -290,7 +342,37 @@ try {
   assert.equal((await state()).game, null);
   assert.equal(stop.connection, 'disconnected');
   await serverLog(new RegExp(`${botName} left the game`));
-  console.log(`PASS Minecraft Java ${version} survival, tools, crops, armor, cabin, door, torch and night shelter.`);
+  // Independent opt-in session. The operator supplies crops and animals but no inventory or action calls.
+  await client.close();
+  await command('setworldspawn -15 -60 7', /Set the (?:world )?spawn point/i);
+  await command('fill -17 -60 5 -13 -59 9 minecraft:stone_bricks', /Successfully filled/);
+  await command('fill -16 -60 6 -14 -59 8 minecraft:air', /Successfully filled/);
+  await command('fill -16 -61 6 -14 -61 6 minecraft:farmland[moisture=7]', /Successfully filled/);
+  await command('fill -16 -60 6 -14 -60 6 minecraft:carrots[age=7]', /Successfully filled/);
+  await command('summon minecraft:pig -15.5 -60 8.5 {PersistenceRequired:1b}', /Summoned/);
+  await command('summon minecraft:pig -13.5 -60 8.5 {PersistenceRequired:1b}', /Summoned/);
+  client = new Client({ name: 'craftagent-chores-test', version: '0.4.0' });
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: [resolve('dist/main.js')], cwd: work,
+    env: {
+      CRAFTAGENT_ALLOW_CONNECT: '1', CRAFTAGENT_HOST: '127.0.0.1', CRAFTAGENT_PORT: String(port),
+      CRAFTAGENT_AUTH: 'offline', CRAFTAGENT_LOCAL_TEST: '1', CRAFTAGENT_USERNAME: 'FixtureFarmer',
+      CRAFTAGENT_VERSION: version, CRAFTAGENT_DATA_DIR: join(work, 'farm-data'),
+      CRAFTAGENT_EDIT_AREAS: JSON.stringify([{ dimension: 'overworld', min: xyz(-16, -61, 6), max: xyz(-14, -60, 6) }]),
+      CRAFTAGENT_AUTO_PLOT: JSON.stringify({ dimension: 'overworld', origin: xyz(-16, -60, 6), crop: 'carrots', width: 3 }),
+      CRAFTAGENT_PENS: JSON.stringify([{ dimension: 'overworld', name: 'pigs', center: xyz(-15, -60, 7),
+        species: 'pig', radius: 4, limit: 3, auto: true }])
+    }
+  }));
+  await complete('connect');
+  const tended = await waitAutomatic('farm');
+  assert.ok(tended.replanted === 3 && tended.inventoryChange >= 2);
+  const piglet = await waitAutomatic('breed_pigs');
+  assert.ok(piglet.fed === 2 && piglet.newbornObserved && piglet.young === 1);
+  await command('execute if entity @e[type=minecraft:pig]', /Test passed[,.] count: 3/i);
+  for (const x of [-16, -15, -14]) await command(`execute if block ${x} -60 6 minecraft:carrots[age=0]`, /Test passed/);
+  await call('disconnect');
+  console.log(`PASS Minecraft Java ${version} survival, tools, farming, replanting, breeding, armor, terrain cabin, door, torch and night shelter.`);
 } catch (error) {
   if (client && log.includes(botName + ' joined')) {
     const actual = await command(`data get entity ${botName} Inventory`, /(?:has the following entity data|No entity was found)[^\r\n]*/, 2000).catch(() => '');

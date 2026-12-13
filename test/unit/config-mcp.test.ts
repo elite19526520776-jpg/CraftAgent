@@ -18,6 +18,15 @@ describe('operator setup and data boundaries', () => {
     expect(loadConfig({ CRAFTAGENT_AUTH: 'offline', CRAFTAGENT_LOCAL_TEST: '1' }).auth).toBe('offline');
   });
 
+  it('requires explicit bounded animal grants and a valid optional plot', () => {
+    const origin = { x: 0, y: 64, z: 1 };
+    const pen = { name: '牛棚', dimension: 'overworld', species: 'cow', radius: 4, center: origin };
+    expect(loadConfig({}).pens).toEqual([]);
+    expect(loadConfig({ CRAFTAGENT_PENS: JSON.stringify([pen]) }).pens[0]).toMatchObject({ auto: false, limit: 6 });
+    expect(() => loadConfig({ CRAFTAGENT_PENS: JSON.stringify([pen, pen]) })).toThrow();
+    expect(() => loadConfig({ CRAFTAGENT_AUTO_PLOT: JSON.stringify({ origin, crop: 'wheat', width: 6 }) })).toThrow();
+  });
+
   it('matches exact container coordinates and confines edits to the given dimension and cuboid', () => {
     const pos = { x: 0, y: 64, z: 0 };
     const config = loadConfig({
@@ -35,20 +44,26 @@ describe('operator setup and data boundaries', () => {
     expect(JSON.stringify(errorResult(new Error('account-secret-marker')))).not.toContain('account-secret-marker');
   });
 
-  it('advertises 35 tools, rejects invalid actions, and returns structured disconnected and authorization errors', async () => {
+  it('advertises 39 tools, rejects invalid actions, and returns structured disconnected and authorization errors', async () => {
     const config = loadConfig({
       CRAFTAGENT_USERNAME: 'secret-account-marker',
       CRAFTAGENT_DATA_DIR: mkdtempSync(join(tmpdir(), 'craftagent-mcp-'))
     });
     const controller = new Controller(config);
     const server = createMcp(controller);
-    const client = new Client({ name: 'test', version: '0.3.0' });
+    const client = new Client({ name: 'test', version: '0.4.0' });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);
     await client.connect(clientTransport);
     const call = (name: string, args: Record<string, unknown> = {}) => client.callTool({ name, arguments: args });
     try {
-      expect((await client.listTools()).tools).toHaveLength(35);
+      expect((await client.listTools()).tools).toHaveLength(39);
+      const origin = { x: 1, y: 65, z: 0 };
+      expect(await call('farm_plot', { origin, crop: 'wheat', width: 6 })).toMatchObject({ isError: true });
+      expect(await call('breed_animals', { pen: 'dairy', radius: 20 })).toMatchObject({ isError: true });
+      expect(await call('inspect_pen', { pen: 'dairy' })).toMatchObject({
+        structuredContent: { error: { code: 'NOT_AUTHORIZED' } }
+      });
       expect(await call('move_to', { position: { x: 1.2, y: 65, z: 0 } })).toMatchObject({ isError: true });
       expect(await call('collect_resource', { block: 'oak_log', count: 65 })).toMatchObject({ isError: true });
       expect(await call('start_task', { task: 'sequence', steps: [{ action: 'command', text: '/op' }] }))

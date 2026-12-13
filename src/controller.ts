@@ -4,7 +4,8 @@ import { Fault } from './fault.js';
 import { WorldMemory, type Waypoint } from './memory.js';
 import { assessDanger, groundIsSafe, retreatTarget } from './safety.js';
 import { GameSession, point, vector, worldDimension } from './session.js';
-import { night, seekShelter, slots, upgrade } from './survival.js';
+import { night, shelterQuality, seekShelter, slots, upgrade } from './survival.js';
+import { breed, inspectFarm, livestock, tendFarm } from './farm.js';
 import { TaskEngine, type ActionContext, type Runner } from './task-engine.js';
 import type { Bot, BotOptions } from 'mineflayer';
 
@@ -25,7 +26,10 @@ export class Controller {
   private foodFailures = 0;
   private nextArmor = 0;
   private armorFailures = 0;
-  private shelteredTonight = false;
+  private nextShelter = 0;
+  private shelterFailures = 0;
+  private chores = new Map<string, { next: number; failures: number }>();
+  private cooldown = new Map<string, number>();
   private automatic = new Map<string, string>();
 
   constructor(readonly config: Config, createBot?: (opts: BotOptions) => Bot) {
@@ -54,7 +58,8 @@ export class Controller {
       this.clearSince = this.nextTick = this.nextEat = this.seenSafeAt = 0;
       this.eatingFailures = this.foodFailures = this.armorFailures = 0;
       this.nextFood = this.nextArmor = 0;
-      this.shelteredTonight = false;
+      this.nextShelter = this.shelterFailures = 0;
+      this.chores.clear();
       this.automatic.clear();
       this.monitor();
       return snapshot;
@@ -119,6 +124,62 @@ export class Controller {
     });
   }
 
+  pen(name: string) {
+    const pen = this.config.pens.find(p => p.name === name);
+    if (!pen) throw new Fault('NOT_AUTHORIZED');
+    return pen;
+  }
+
+  async breedPen(name: string, context: ActionContext) {
+    const pen = this.pen(name);
+    const remaining = (this.cooldown.get(name) ?? 0) - Date.now();
+    if (remaining > 0) throw new Fault('COOLDOWN', { seconds: Math.ceil(remaining / 1000) });
+    return breed(this.session, this.actions, pen, context, () => this.cooldown.set(name, Date.now() + 315_000));
+  }
+
+  private daytimeChores(bot: Bot, now: number) {
+    const nearby = (p: Position) => this.session.inRange(p) && bot.entity.position.distanceTo(vector(p)) <= 24;
+    const tryJob = (key: string, timeout: number, ready: () => boolean, run: Runner) => {
+      const state = this.chores.get(key) ?? { failures: 0, next: 0 };
+      if (now < state.next || state.failures >= 3) return false;
+      state.next = now + 60_000;
+      this.chores.set(key, state);
+      try {
+        if (!ready()) return false;
+      } catch {
+        state.failures++;
+        return false;
+      }
+      const task = this.schedule(key === 'farm' ? 'auto_farm' : 'auto_breed', timeout, async ctx => {
+        try {
+          const result = await run(ctx);
+          state.failures = 0;
+          return result;
+        } catch (error) {
+          state.failures = ctx.signal.aborted ? 3 : state.failures + 1;
+          throw error;
+        } finally {
+          state.next = Date.now() + 60_000;
+        }
+      });
+      this.automatic.set(key, task.id);
+      return true;
+    };
+    const plot = this.config.farm;
+    if (plot && plot.dimension === worldDimension(bot) && nearby(plot.origin) && tryJob('farm', 240_000, () => {
+      const report = inspectFarm(this.session, plot);
+      return Boolean(report.ripe || report.empty || report.untilled);
+    }, ctx => tendFarm(this.session, this.actions, plot, ctx))) return;
+    for (const pen of this.config.pens) {
+      if (!pen.auto || pen.dimension !== worldDimension(bot) || !nearby(pen.center) ||
+        (this.cooldown.get(pen.name) ?? 0) > now) continue;
+      if (tryJob('breed_' + pen.name, 60_000, () => {
+        const { adults, young, stock, limit } = livestock(this.session, pen).summary;
+        return stock >= 2 && adults >= 2 && adults + young < limit;
+      }, ctx => this.breedPen(pen.name, ctx))) return;
+    }
+  }
+
   private monitor() {
     const now = Date.now();
     if (!this.session.connected || this.tasks.halted || now < this.nextTick) return;
@@ -162,7 +223,7 @@ export class Controller {
     }
     if (this.tasks.busy) return;
     const dark = this.config.autoShelter && night(bot);
-    if (!dark) this.shelteredTonight = false;
+    if (!dark) this.nextShelter = this.shelterFailures = 0;
     if (this.config.autoEat && this.eatingFailures < 3 && now >= this.nextEat &&
       bot.food <= 15 && chooseFood(bot)) {
       this.nextEat = now + 10_000;
@@ -177,9 +238,21 @@ export class Controller {
         }
       });
       this.automatic.set('eat', eating.id);
-    } else if (dark && !this.shelteredTonight) {
-      this.shelteredTonight = true;
-      const task = this.schedule('auto_shelter', 60_000, ctx => seekShelter(this.session, this.actions, 16, ctx));
+    } else if (dark && now >= this.nextShelter && this.shelterFailures < 3) {
+      this.nextShelter = now + 15_000;
+      if (shelterQuality(this.session, bot.entity.position.floored())) return;
+      const task = this.schedule('auto_shelter', 60_000, async ctx => {
+        try {
+          const result = await seekShelter(this.session, this.actions, 16, ctx);
+          this.shelterFailures = 0;
+          return result;
+        } catch (error) {
+          this.shelterFailures = ctx.signal.aborted ? 3 : this.shelterFailures + 1;
+          throw error;
+        } finally {
+          this.nextShelter = Date.now() + 15_000;
+        }
+      });
       this.automatic.set('shelter', task.id);
     } else if (this.config.autoArmor && now >= this.nextArmor && this.armorFailures < 3 &&
       slots.some((_, i) => upgrade(bot, i))) {
@@ -210,6 +283,8 @@ export class Controller {
         }
       });
       this.automatic.set('food', task.id);
+    } else if (worldDimension(bot) === 'overworld' && !night(bot)) {
+      this.daytimeChores(bot, now);
     }
   }
 }

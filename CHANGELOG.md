@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0
+
+- 新增自动巡田、收获后补种和畜栏养殖。木屋支持有限挖填整地，夜间避险会比较照明、木门和附近威胁，并定时复查。
+- Add `inspect_farm`, `farm_plot`, `inspect_pen` and `breed_animals` for a total of 39 MCP tools. Use the updated Skill with the matching MCP package.
+- Tend wheat, carrots, potatoes and beetroots in plots up to 5×5. **Behavior change** — `collect_food` now replants by default and counts net edible gains. Set `replant: false` for harvest only.
+- Configure optional daytime care with `CRAFTAGENT_AUTO_PLOT` and `CRAFTAGENT_PENS`. Breeding requires an explicit local pen grant and checks capacity, feed use and a newly observed young animal. Unattended care is off by default.
+- Preview `cuts` and `gaps` before enabling `levelTerrain` for the cabin task. Limit grading to 32 edits. Night shelter selection checks light, usable doors, hazards, nearby hostiles and occupancy.
+- Tested in isolated Mojang Vanilla Java 1.21.4 and 1.21.11 survival worlds on Windows. See [verification details](https://github.com/elite19526520776-jpg/CraftAgent/blob/v0.4.0/VERIFICATION.md) and [中文安装与升级](https://github.com/elite19526520776-jpg/CraftAgent/blob/v0.4.0/README.zh-CN.md).
+- Keep your world ID and private environment file when upgrading. Install the MCP package with `npm ci --omit=dev` in the extracted package directory, replace the Skill folder and restart your client.
+
 ## 0.3.0
 
 - Add mature crop gathering, plain armor upgrades, shelter search and authorized door crossing. Four new tools bring the MCP total to 35.
