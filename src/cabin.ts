@@ -52,7 +52,9 @@ function checkOccupancy(session: GameSession, center: Position) {
   }
 }
 
-export function inspectCabin(session: GameSession, center: Position, material: Material) {
+export interface CabinOptions { furnish?: boolean; fillGaps?: boolean }
+
+export function inspectCabin(session: GameSession, center: Position, material: Material, options: CabinOptions = {}) {
   const bot = session.current();
   const { plan, cells, ground, entrance, exit } = cabinPlan(center);
   for (const p of cells) {
@@ -66,40 +68,71 @@ export function inspectCabin(session: GameSession, center: Position, material: M
     if (!block) throw new Fault('NOT_FOUND', { requirement: 'loaded_site', position: p });
     return block;
   };
+  const gaps: Position[] = [];
+  const support = (block: ReturnType<typeof read>) => floors.has(block.name) || cabinMaterial.safeParse(block.name).success;
   for (const p of [...ground, vector(exit).offset(0, -1, 0)]) {
     const block = read(p);
-    if (!floors.has(block.name) && !cabinMaterial.safeParse(block.name).success) {
+    if (!support(block)) {
+      if (options.fillGaps && p.z !== exit.z && empty.has(block.name) && support(read(vector(p).offset(0, -1, 0)))) {
+        if (!canEdit(session.config, worldDimension(bot), p)) throw new Fault('NOT_AUTHORIZED', { position: p });
+        gaps.push(point(p));
+        continue;
+      }
       throw new Fault('SITE_BLOCKED', { requirement: 'flat_floor', position: point(p), block: block.name });
     }
   }
   const shell = new Set(plan.map(step => vector(step.position).toString()));
+  const doorItem = material.replace('_planks', '_door');
+  const light = point(vector(center).offset(-1, 0, -1));
+  const halves = [read(entrance), read(vector(entrance).offset(0, 1, 0))];
+  const door = halves.every((b, i) => b.name === doorItem && b.getProperties().half === (i ? 'upper' : 'lower') &&
+    ['north', 'south'].includes(String(b.getProperties().facing)));
+  const torch = read(light).name === 'torch';
   let existing = 0;
   for (const p of [...cells, exit, vector(exit).offset(0, 1, 0)]) {
     const block = read(p);
     if (empty.has(block.name)) continue;
+    if (door && p.x === entrance.x && p.z === entrance.z && p.y <= entrance.y + 1) continue;
+    if (torch && vector(light).equals(vector(p))) continue;
     if (block.name === material && shell.has(vector(p).toString())) existing++;
     else throw new Fault('SITE_BLOCKED', { requirement: 'clear_space', position: point(p), block: block.name });
   }
   const available = countItem(bot, bot.registry.itemsByName[material]!.id);
-  const needed = plan.length - existing;
-  return { center, entrance, material, total: plan.length, existing, needed, available, missing: Math.max(0, needed - available) };
+  const needed = plan.length - existing + gaps.length;
+  const fixtures = options.furnish ? [...(door ? [] : [doorItem]), ...(torch ? [] : ['torch'])] : [];
+  const missingFixtures = fixtures.filter(name => countItem(bot, bot.registry.itemsByName[name]!.id) < 1);
+  return { center, entrance, material, total: plan.length, existing, needed, available, missing: Math.max(0, needed - available),
+    gaps, door, doorItem, torch, light, missingFixtures };
 }
 
 export async function buildCabin(session: GameSession, game: GameActions, center: Position,
-  material: Material, context: ActionContext) {
+  material: Material, context: ActionContext, options: CabinOptions = {}) {
   const check = () => {
     checkAbort(context.signal);
-    const report = inspectCabin(session, center, material);
-    if (report.missing) throw new Fault('NOT_FOUND', { requirement: 'materials', ...report });
+    const report = inspectCabin(session, center, material, options);
+    if (report.missing || report.missingFixtures.length) throw new Fault('NOT_FOUND', { requirement: 'materials', ...report });
     return report;
   };
   const initial = check();
   // Inventory updates may arrive after the block confirmation. Report verified geometry only.
-  const result = (placed: number) => ({ center, entrance: initial.entrance, material, total: initial.total, placed });
-  if (!initial.needed) return result(0);
+  const result = (placed: number, report: typeof initial) => ({
+    center, entrance: initial.entrance, material, total: initial.total, placed, filled: initial.gaps.length,
+    door: report.door, torch: report.torch
+  });
+  if (!initial.needed && (!options.furnish || (initial.door && initial.torch))) return result(0, initial);
+  for (const gap of initial.gaps) {
+    checkAbort(context.signal);
+    checkOccupancy(session, center);
+    context.update({ step: 'foundation', position: gap });
+    await game.place(material, vector(gap).offset(0, -1, 0), 'top', context);
+  }
   context.update({ step: 'approach', needed: initial.needed });
-  await game.move(center, 0, context);
-  const { needed } = check();
+  if (initial.door && !session.current().entity.position.floored().equals(vector(center))) {
+    await game.crossDoor(center, true, context);
+  } else await game.move(center, 0, context);
+  const site = check();
+  const { needed } = site;
+  if (site.gaps.length) throw new Fault('SITE_BLOCKED');
   let placed = 0;
   for (const step of cabinPlan(center).plan) {
     checkAbort(context.signal);
@@ -110,8 +143,21 @@ export async function buildCabin(session: GameSession, game: GameActions, center
     placed++;
   }
   checkAbort(context.signal);
-  const final = inspectCabin(session, center, material);
-  if (final.needed) throw new Fault('ACTION_FAILED', { placed, remaining: final.needed });
+  if (options.furnish) {
+    for (const [item, position, installed] of [
+      ['torch', site.light, site.torch], [site.doorItem, site.entrance, site.door]
+    ] as const) {
+      if (installed) continue;
+      checkAbort(context.signal);
+      checkOccupancy(session, center);
+      context.update({ step: 'furnish', item, placed });
+      await game.place(item, vector(position).offset(0, -1, 0), 'top', context, true);
+    }
+  }
+  const final = inspectCabin(session, center, material, options);
+  if (final.needed || (options.furnish && (!final.torch || !final.door))) {
+    throw new Fault('ACTION_FAILED', { placed, remaining: final.needed });
+  }
   context.update({ step: 'verified', placed, total: final.total });
-  return result(placed);
+  return result(placed, final);
 }

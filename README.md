@@ -19,11 +19,11 @@ Use Node.js 24 LTS or a recent Node.js 22 LTS with npm. Java 21+ is needed only 
 | Windows PowerShell | `npm run setup`, then `Copy-Item .env.example .env` |
 | macOS / Linux | `npm run setup`, then `cp .env.example .env` |
 
-For the prebuilt release, extract `craftagent-0.2.0.tgz` into a dedicated directory, enter the extracted `package/` directory, and run `npm ci --omit=dev`. This uses the included CLI lockfile. Use the extracted directory for the configuration below and start the server with `npm start`.
+For the prebuilt release, extract `craftagent-0.3.0.tgz` into a dedicated directory, enter the extracted `package/` directory, and run `npm ci --omit=dev`. This uses the included CLI lockfile. Use the extracted directory for the configuration below and start the server with `npm start`.
 
 1. Edit `.env`. Set `CRAFTAGENT_HOST`, `CRAFTAGENT_PORT`, `CRAFTAGENT_VERSION`, `CRAFTAGENT_USERNAME`, and explicitly set `CRAFTAGENT_ALLOW_CONNECT=1` for the approved server. Set `CRAFTAGENT_EDIT_AREAS` to operator-controlled coordinates. Omit edit grants for observation and movement only. For storage, set `CRAFTAGENT_CONTAINERS` to exact approved coordinates.
 2. For Microsoft authentication, keep `CRAFTAGENT_AUTH=microsoft`, use the account identifier in `CRAFTAGENT_USERNAME`, and run `npm run auth` from a local terminal. Complete the Microsoft device flow in your browser. The bot must own Minecraft Java and be allowed on the server. End an active session using the same account beforehand if your server disallows duplicate sessions.
-3. Install the Skill. Unzip `craftagent-skill-v0.2.0.zip` into `$HOME/.agents/skills` so Codex sees `$HOME/.agents/skills/craftagent/SKILL.md`. Or copy `skills/craftagent` there. To scope it to one project, use that project's `.agents/skills/` directory. The Skill supplies guidance. The separately built MCP process supplies game connectivity.
+3. Install the Skill. Unzip `craftagent-skill-v0.3.0.zip` into `$HOME/.agents/skills` so Codex sees `$HOME/.agents/skills/craftagent/SKILL.md`. Or copy `skills/craftagent` there. To scope it to one project, use that project's `.agents/skills/` directory. The Skill supplies guidance. The separately built MCP process supplies game connectivity.
 4. Merge [examples/codex.config.toml](examples/codex.config.toml) into `~/.codex/config.toml`. Set the two absolute paths. Use an absolute Node executable path if Codex cannot resolve `node`. Open a fresh local Codex session, confirm the MCP entry with `codex mcp list`, and select `$craftagent`. Use [the current Codex installation guide](https://learn.chatgpt.com/docs/build-skills) and [stdio configuration reference](https://learn.chatgpt.com/docs/extend/mcp?surface=cli).
 5. Ask Codex to enter your configured world. Verify `get_status` reports `connected`. The bot joins on an explicit request and does not reconnect by itself.
 
@@ -38,14 +38,32 @@ The one-command foreground launch is `npm start` after setup. From any directory
 - “Put five oak planks into my designated chest at the coordinates I configured.”
 - “Emergency stop.”
 
-## Cabins and waypoints in v0.2.0
+## Survival and monitoring in v0.3.0
 
-[Download the MCP package and Skill together](https://github.com/elite19526520776-jpg/CraftAgent/releases/tag/v0.2.0). When upgrading, preserve your environment file and world ID, update the paths in your MCP configuration, and restart the client.
+Enable only the idle behaviors you want. All four options below default to zero. Keep the profile private and restart the MCP process after editing it.
+
+```dotenv
+CRAFTAGENT_AUTO_FOOD=1
+CRAFTAGENT_AUTO_ARMOR=1
+CRAFTAGENT_AUTO_SHELTER=1
+CRAFTAGENT_DASHBOARD_PORT=8787
+```
+
+- “Harvest five edible items from my approved farm and check the inventory.” `collect_food` looks for mature carrots, potatoes and beetroots in edit areas. It does not replant. Automatic gathering runs in the Overworld during daylight at hunger 15 or below with no suitable food, at most once per minute and up to three consecutive failures. Auto-eating is controlled separately.
+- “Put on my best available plain armor.” `equip_armor` picks higher material tiers, preserves enchanted and special worn pieces and skips enchanted candidates.
+- “Find shelter for the night.” `seek_shelter` checks for a 3×3 roof, three sides and standing room. Night mode attempts one trip per night while idle in the Overworld, within 16 blocks and three vertical levels either way. It does not interrupt active jobs. Check danger on arrival. Cover cannot guarantee safety.
+- Visit [the local dashboard](http://127.0.0.1:8787/) while the MCP server runs. The bilingual read-only page refreshes each second. It displays position, time, vitals, threats, inventory, armor and eight recent jobs. The landscape illustrates the day/night cycle. The dashboard has no login and is accessible to other local processes. Keep it on a trusted computer and do not forward the port.
+
+## Cabins and waypoints
+
+[Download the MCP package and Skill together](https://github.com/elite19526520776-jpg/CraftAgent/releases/tag/v0.3.0). When upgrading, preserve your environment file and world ID, update the paths in your MCP configuration, and restart the client.
 
 - “Remember this spot as home. Once the cabin is built, walk back here.”
 - “Check the approved flat site centered at my feet. If I have enough oak planks, build a cabin.”
 
-Use `inspect_cabin` with the integer center at standing height. The site needs a flat 5×5 grass block, dirt, stone, cobblestone, brick, stone brick or supported plank floor, three clear layers and a walkable exit to the south (+Z). The entire volume must be editable. One `start_task` with `task: "build_cabin"` builds the walls and flat roof from 55 matching oak, spruce, birch or dark oak planks. Existing matching blocks count toward completion. The entrance stays open. No terrain clearing, door, lighting or furnishings are included.
+Use `inspect_cabin` with the integer center at standing height. The site needs a flat 5×5 grass block, dirt, stone, cobblestone, brick, stone brick or supported plank floor, three clear layers and a walkable exit to the south (+Z). The entire volume must be editable. One `start_task` with `task: "build_cabin"` builds the walls and flat roof from 55 matching oak, spruce, birch or dark oak planks. Existing matching blocks count toward completion. The default shell leaves the entrance open.
+
+For a furnished cabin, set `furnish: true` in both inspection and construction. Supply a matching door and one torch in addition to the shell materials. This also upgrades an existing matching shell. Use `cross_cabin` to enter or exit and close the door. `fillGaps: true` spends one extra plank per supported, editable one-block depression. Deeper holes, liquids and obstructions still stop work.
 
 Save up to 32 named locations per world. Return requires a loaded, safe standing block in the same dimension and activity radius. Changing a label needs explicit replacement. See [building guidance](skills/craftagent/references/building.md).
 
@@ -86,7 +104,7 @@ Agent Skill → local stdio MCP → controller → serialized Task Engine → Mi
                                      └─ per-world progress, safe position and waypoints
 ```
 
-Scans cover loaded chunks, and work is bounded around the spawn position for the current session. Pathfinder uses existing routes and does not dig or build its own bridge. Collection supports the built-in material allowlist and counts observed matching drops in inventory. Non-interruptible inventory transactions can cause a disconnect on cancellation. Game changes already committed remain in the world. Retreat uses recent safe positions and is best-effort. Auto-eating uses food already in the inventory while idle. Custom blueprints, food gathering and a live dashboard are planned. See [architecture](ARCHITECTURE.md) and [roadmap](ROADMAP.md).
+Scans cover loaded chunks, and work is bounded around the spawn position for the current session. Pathfinder uses existing routes and does not dig or build its own bridge. Collection supports the built-in material allowlist and counts observed matching drops in inventory. Non-interruptible inventory transactions can cause a disconnect on cancellation. Game changes already committed remain in the world. Retreat uses recent safe positions and is best-effort. Auto-eating uses food already in the inventory while idle. Custom blueprints and automatic replanting are planned. See [architecture](ARCHITECTURE.md) and [roadmap](ROADMAP.md).
 
 ## Testing and release
 

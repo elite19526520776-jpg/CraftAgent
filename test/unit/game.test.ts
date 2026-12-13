@@ -10,6 +10,7 @@ import { loadConfig } from '../../src/config.js';
 import { harvestTool, type Block } from '../../src/actions.js';
 import { buildCabin, cabinPlan, inspectCabin } from '../../src/cabin.js';
 import { Fault } from '../../src/fault.js';
+import { covered, night, ripe, seekShelter, upgrade } from '../../src/survival.js';
 import { Controller } from '../../src/controller.js';
 import { assessDanger, retreatTarget } from '../../src/safety.js';
 import { health, inventory, location } from '../../src/observations.js';
@@ -32,12 +33,13 @@ function gameFixture() {
     const name = patches.get(position.toString()) ?? (position.y < 64 ? 'stone' : 'air');
     const type = data.blocksByName[name]!.id;
     return { name, type, stateId: type, position, boundingBox: name === 'air' ? 'empty' : 'block',
+      shapes: name === 'air' ? [] : [[0, 0, 0, 1, 1, 1]],
       canHarvest: () => true, digTime: () => 1000, diggable: name !== 'air', entity: null };
   };
   const slots: Record<number, ReturnType<typeof stack>> = {};
   const fake = Object.assign(events, {
     entity, entities: {} as Record<string, { name: string; type?: string; position: Vec3 }>,
-    game: { dimension: 'overworld' }, health: 20, food: 20, oxygenLevel: 20, foodSaturation: 5,
+    game: { dimension: 'overworld' }, time: { timeOfDay: 1000 }, health: 20, food: 20, oxygenLevel: 20, foodSaturation: 5,
     registry: data, version: '1.21.4', usingHeldItem: false, inventory: {
       items: () => items, count: (id: number) => items.find(item => item.type === id)?.count ?? 0, slots
     },
@@ -72,6 +74,78 @@ function gameFixture() {
   });
   return { bot, fake, controller, events, patches, stack, items };
 }
+
+describe('survival routines', () => {
+  it('filters immature crops and non-food blocks', () => {
+    const crop = (name: string, age: number) => ({ name, getProperties: () => ({ age }) } as unknown as Block);
+    expect(ripe(crop('carrots', 6))).toBe(false);
+    expect(ripe(crop('potatoes', 7))).toBe(true);
+    expect(ripe(crop('beetroots', 3))).toBe(true);
+    expect(ripe(crop('wheat', 7))).toBe(false);
+  });
+
+  it('leaves protected armor and unknown enchantment encodings untouched', () => {
+    const { bot, fake, stack, items } = gameFixture();
+    const iron = { ...stack('iron_helmet', 1), enchants: [] };
+    const curse = { ...stack('diamond_helmet', 1), enchants: [{ name: 'binding_curse' }] };
+    const custom = { ...stack('netherite_helmet', 1), enchants: { levels: [] } };
+    items.push(iron, curse, custom);
+    expect(upgrade(bot, 0)).toBe(iron);
+    fake.inventory.slots[36] = curse;
+    expect(upgrade(bot, 0)).toBeUndefined();
+    fake.inventory.slots[36] = stack('elytra', 1);
+    expect(upgrade(bot, 1)).toBeUndefined();
+  });
+
+  it('recognizes slimes even if the registry classifies them as generic mobs', () => {
+    const { fake, bot } = gameFixture();
+    fake.entities.slime = { name: 'slime', position: origin.offset(3, 0, 0) };
+    expect(assessDanger(bot).reasons).toContain('hostile_nearby');
+  });
+
+  it('requires cover and stops shelter scanning when cancelled', async () => {
+    const { controller, patches, fake, bot } = gameFixture();
+    await controller.session.start(ctx().signal);
+    fake.time.timeOfDay = 18000;
+    expect(night(bot)).toBe(true);
+    expect(covered(controller.session, origin)).toBe(false);
+    for (const { position } of cabinPlan(origin).plan) {
+      patches.set(new Vec3(position.x, position.y, position.z).toString(), 'oak_planks');
+    }
+    expect(covered(controller.session, origin)).toBe(true);
+    await expect(seekShelter(controller.session, controller.actions, 4, ctx())).resolves.toMatchObject({ moved: false });
+    patches.delete(origin.offset(0, 2, 0).toString());
+    const cancel = new AbortController();
+    const seeking = seekShelter(controller.session, controller.actions, 4, { ...ctx(), signal: cancel.signal });
+    cancel.abort(new Fault('CANCELLED'));
+    await expect(seeking).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(fake.pathfinder.goto).not.toHaveBeenCalled();
+  });
+
+  it('requires separate ground permission and all accessories before beginning work', async () => {
+    const { controller, patches, fake, items, stack } = gameFixture();
+    await controller.session.start(ctx().signal);
+    patches.clear();
+    patches.set(origin.offset(-2, -1, 0).toString(), 'air');
+    const options = { fillGaps: true, furnish: true };
+    items.push(stack('oak_planks', 56));
+    const build = () => buildCabin(controller.session, controller.actions, origin, 'oak_planks', ctx(), options);
+    await expect(build()).rejects.toMatchObject({ code: 'NOT_FOUND', details: {
+      missingFixtures: ['oak_door', 'torch'], needed: 56, missing: 0
+    } });
+    controller.config.areas[0]!.min.y = 64;
+    await expect(build()).rejects.toMatchObject({ code: 'NOT_AUTHORIZED' });
+    expect(fake.pathfinder.goto).not.toHaveBeenCalled();
+  });
+
+  it('checks crop permissions again even if the scan reports a forbidden position', async () => {
+    const { controller, fake } = gameFixture();
+    await controller.session.start(ctx().signal);
+    controller.config.areas = [];
+    await expect(controller.actions.collectFood(1, 4, ctx())).rejects.toMatchObject({ code: 'NOT_AUTHORIZED' });
+    expect(fake.dig).not.toHaveBeenCalled();
+  });
+});
 
 describe('cabin and navigation simulation', () => {
   it('orders 55 unique placements on supported faces and leaves a two-block entrance', () => {

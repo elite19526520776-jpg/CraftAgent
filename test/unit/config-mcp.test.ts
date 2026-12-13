@@ -35,20 +35,20 @@ describe('operator setup and data boundaries', () => {
     expect(JSON.stringify(errorResult(new Error('account-secret-marker')))).not.toContain('account-secret-marker');
   });
 
-  it('advertises 31 tools, rejects invalid actions, and returns structured disconnected and authorization errors', async () => {
+  it('advertises 35 tools, rejects invalid actions, and returns structured disconnected and authorization errors', async () => {
     const config = loadConfig({
       CRAFTAGENT_USERNAME: 'secret-account-marker',
       CRAFTAGENT_DATA_DIR: mkdtempSync(join(tmpdir(), 'craftagent-mcp-'))
     });
     const controller = new Controller(config);
     const server = createMcp(controller);
-    const client = new Client({ name: 'test', version: '0.2.0' });
+    const client = new Client({ name: 'test', version: '0.3.0' });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);
     await client.connect(clientTransport);
     const call = (name: string, args: Record<string, unknown> = {}) => client.callTool({ name, arguments: args });
     try {
-      expect((await client.listTools()).tools).toHaveLength(31);
+      expect((await client.listTools()).tools).toHaveLength(35);
       expect(await call('move_to', { position: { x: 1.2, y: 65, z: 0 } })).toMatchObject({ isError: true });
       expect(await call('collect_resource', { block: 'oak_log', count: 65 })).toMatchObject({ isError: true });
       expect(await call('start_task', { task: 'sequence', steps: [{ action: 'command', text: '/op' }] }))

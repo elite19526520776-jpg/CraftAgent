@@ -30,12 +30,16 @@ async function main(): Promise<void> {
     return;
   }
 
+  const { startDashboard } = await import('./dashboard.js');
+  const dashboard = config.dashboardPort ? await startDashboard(controller, config.dashboardPort) : undefined;
   const { StdioServerTransport, serveStdio } = await import('@modelcontextprotocol/server/stdio');
   const { createMcp } = await import('./mcp.js');
   const transport = new StdioServerTransport(process.stdin, process.stdout, { maxBufferSize: 64 * 1024 });
   const handle = serveStdio(() => createMcp(controller), { transport });
   const close = () => {
     controller.emergencyStop();
+    dashboard?.close();
+    dashboard?.closeAllConnections();
     void handle.close();
   };
   process.stdin.once('end', close);

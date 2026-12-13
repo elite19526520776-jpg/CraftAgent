@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0
+
+- Add mature crop gathering, plain armor upgrades, shelter search and authorized door crossing. Four new tools bring the MCP total to 35.
+- Add independent idle food, armor and nighttime options. Keep them disabled by default. Detect nearby slimes and magma cubes.
+- Extend the cabin preset with an optional matching door, torch and shallow gap filling. Existing open-shell plans still work.
+- Add an optional bilingual, read-only loopback dashboard for live vitals, inventory, equipment and task history.
+- Update the Skill, bilingual guides, unit tests and Vanilla server fixture. Keep the same world ID when upgrading.
+
 ## 0.2.0
 
 - Build a 5×5 cabin with one local task. Inspect ground, permissions, clearance and plank shortfall first. Reuse matching shell blocks and verify the finished structure.

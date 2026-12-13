@@ -8,12 +8,16 @@ Successful calls provide structured `{ok:true,data:{…}}`. CraftAgent errors pr
 | `disconnect` | Empty | Immediate disconnect and updated status |
 | `get_status` | Empty | Connection phase, active ID, pending count, halt, safety and memory summary |
 | `get_position` | Empty | Live XYZ and dimension |
-| `get_inventory` | Empty | Inventory totals by item ID |
+| `get_inventory` | Empty | Inventory totals by item ID and equipped armor |
+| `collect_food` | `count?` (1–32, default 1), `radius?` (4–48, default 24) | Mature plants harvested and actual edible gains by item, 120s |
+| `equip_armor` | Empty | Changed slots and verified armor, 15s |
+| `seek_shelter` | `radius?` (4–24, default 16) | Confirmed covered position, 60s |
+| `cross_cabin` | `center`, `direction` (enter or exit) | Final position and door closure, 45s |
 | `get_nearby_blocks`, `get_nearby_entities` | `name?`, `center?`, `radius?`, `limit?` | Loaded local results. Radius and result count 1–24, both default 12 |
 | `get_surroundings` | Empty | Position, vitals, time, ground, danger and up to six entities |
 | `get_health` | Empty | Health, hunger, saturation, oxygen |
 | `get_time` | Empty | Day, time of day in ticks, daylight flag |
-| `inspect_cabin` | `center` at feet height, `material?` (oak_planks by default, spruce_planks, birch_planks or dark_oak_planks) | Immediate site check with entrance, total, existing, needed, available and missing planks |
+| `inspect_cabin` | `center` at feet height, `material?` (oak_planks by default, spruce_planks, birch_planks or dark_oak_planks), `furnish?` and `fillGaps?` (both default false) | Immediate site check with entrance, needed and missing planks, gaps, door, torch and missingFixtures |
 | `save_waypoint` | `name` (1–32 letters, digits, hyphens or underscores), `kind?` (base, mine, resource, default other), `replace?` (default false) | Immediate saved location at the current standing block. 32 labels across dimensions per world |
 | `list_waypoints` | Empty | Immediate list for this dimension |
 | `delete_waypoint` | `name` | Immediate deleted entry for this dimension |
@@ -30,7 +34,7 @@ Successful calls provide structured `{ok:true,data:{…}}`. CraftAgent errors pr
 | `interact_block` | `position` | Authorized single chest or barrel summary, 25s |
 | `deposit_items`, `withdraw_items` | `position`, `item`, `count` (1–64) | Actual transferred count, 30s |
 | `start_task` | `task: "starter_tools"`, `oakLogs?` (3–8), `radius?`, `timeoutSeconds?` (15–300), or `task: "sequence"`, `steps`, `timeoutSeconds?` (5–300) | Preset or up to 12 base actions under one task ID. Each step is an object with `action` and that tool's parameters |
-| `start_task` (cabin) | `task: "build_cabin"`, same `center` and `material?` as inspection, `timeoutSeconds?` (15–300, default 180) | Verified total, newly placed count, material, center and entrance |
+| `start_task` (cabin) | `task: "build_cabin"`, same site parameters including `furnish?` and `fillGaps?` as inspection, `timeoutSeconds?` (15–300, default 180) | Verified shell total, placed, filled, door and torch, material, center and entrance |
 | `get_task_status`, `cancel_task` | `taskId` | Task record including progress, structured error or result |
 | `emergency_stop` | Empty | Immediate control reset, cancellation, disconnect, latch |
 

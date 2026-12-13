@@ -1,0 +1,55 @@
+*{box-sizing:border-box}
+:root{color:#182f38;background:#eef3f5;font:15px/1.5 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+body,h1,h2,h3{margin:0}
+header{background:#143039;color:#fff}
+.bar,main{width:min(1080px,92%);margin:auto}
+.bar,h2,footer,.row,.meter,.position{display:flex;align-items:center}
+.bar{height:72px;gap:14px}
+strong{font-size:23px;letter-spacing:-.7px}
+.subtitle{border-left:1px solid #517078;padding-left:16px;color:#cfdee2}
+.right{margin-left:auto}
+#live{color:#d7e2ea;font-weight:600;font-size:14px}
+#live:before,.task:before{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:9px;background:#90a6ae}
+#live.online:before{background:#75efb0;box-shadow:0 0 0 4px #275049}
+#live.alert:before{background:#ff926c}
+button{border:1px solid #678388;background:transparent;color:white;font:inherit;cursor:pointer;min-height:36px;min-width:46px;border-radius:7px}
+button:hover,button:focus-visible{background:#355661}
+.scene{margin:26px 0 22px;position:relative;height:214px;isolation:isolate;overflow:hidden;background:#245270;color:white;border:none;display:flex;align-items:center;padding:32px 38px}
+canvas,.scene:after{position:absolute;inset:0;width:100%;height:100%;z-index:-2;image-rendering:pixelated}
+.scene:after{content:"";background:linear-gradient(95deg,#102f44ee 0%,#112d43bf 26%,transparent 68%);z-index:-1}
+#version{color:#d2ebe9;font-size:14px;font-weight:600}
+h1{font-size:36px;line-height:1.25;margin:8px 0 18px;letter-spacing:-.6px}
+.position{gap:15px;font:600 17px/1.4 Consolas,monospace}
+.position b{color:#a2ebca;font-size:14px}
+#clock{position:absolute;top:20px;right:22px;background:#0c303ed9;border-radius:6px;padding:6px 12px;font-weight:600;font-size:14px}
+#clock:empty{display:none}
+.columns{display:grid;grid-template-columns:1fr 1.12fr;gap:22px;align-items:start}
+section{background:white;border:1px solid #d5e1e4;border-radius:14px;padding:23px 26px;min-width:0}
+.columns>div{display:grid;gap:18px;min-width:0}
+h2{font-size:19px;margin-bottom:16px;justify-content:space-between}
+h3{font-size:14px;margin:19px 0 10px}
+small,.muted,footer{font-size:13px;font-weight:400;color:#526d78}
+.meter{gap:12px;margin:12px 0;font-size:14px;font-weight:600}
+.meter span{min-width:60px}
+.meter output{text-align:right;width:64px}
+progress{appearance:none;flex:1;min-width:0;width:0;border:0;border-radius:3px;height:11px;background:#e6eef0;overflow:hidden}
+progress::-webkit-progress-bar{background:#e6eef0}
+progress::-webkit-progress-value{background:var(--bar,#28765c)}
+progress::-moz-progress-bar{background:var(--bar,#28765c)}
+.health{--bar:#df5f61}.food{--bar:#d48b29}.oxygen{--bar:#439abe}
+#danger{color:#176548;background:#e4f6ed;padding:9px 13px;border-radius:6px;font-size:14px;margin-top:18px}
+#danger.warning{background:#ffebe1;color:#973915}
+#armor{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+#armor div{padding:7px 10px;background:#f1f5f7;border-radius:5px;font-size:13px;overflow-wrap:anywhere}
+#armor small{display:block;font-size:12px}
+.row{justify-content:space-between;border-top:1px solid #e3ebee;padding:9px 0;gap:14px;overflow-wrap:anywhere}
+#items{max-height:264px;overflow:auto}
+.task{position:relative;padding:14px 0 14px 23px;border-top:1px solid #e1eaed}
+.task:before{position:absolute;top:21px;left:0}
+.succeeded:before{background:#34926d}.running:before{background:#2883ce}.failed:before,.timed_out:before{background:#ce4c38}
+.task .row{padding:0;border:0;font-weight:600}
+.task .muted{margin-top:4px;word-break:break-word}
+.succeeded .state{color:#177052}.running .state{color:#176daf}.failed .state,.timed_out .state{color:#aa3024}
+.state{white-space:nowrap;font-size:13px}
+footer{justify-content:space-between;padding:18px 2px 28px}
+@media(max-width:760px){.columns{grid-template-columns:1fr;gap:18px}.subtitle{display:none}.scene{margin:16px 0;height:192px;padding:20px}.bar{gap:9px;height:62px}strong{font-size:19px}section{padding:18px}.scene canvas{width:165%;left:-54%}.scene:after{background:linear-gradient(90deg,#112e45db,transparent)}#clock{top:12px;right:12px;font-size:12px;padding:4px 9px}h1{font-size:27px}.position{font-size:14px;gap:10px}.meter{gap:6px}#live{font-size:12px}button{font-size:13px;min-width:38px}.bar svg{width:26px}}

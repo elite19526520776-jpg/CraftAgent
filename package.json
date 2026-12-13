@@ -1,6 +1,6 @@
 {
   "name": "craftagent",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Minecraft Java bot engine and local MCP server for Agent Skills",
   "license": "MIT",
   "type": "module",
@@ -12,6 +12,7 @@
   },
   "files": [
     "dist",
+    "dashboard",
     "skills",
     "examples",
     "npm-shrinkwrap.json",

@@ -5,6 +5,7 @@ import type { Controller } from './controller.js';
 import { buildCabin, cabinMaterial, inspectCabin } from './cabin.js';
 import { waypointKind, waypointName } from './memory.js';
 import { worldDimension } from './session.js';
+import { armor, seekShelter } from './survival.js';
 import { errorResult, Fault } from './fault.js';
 import { blocks, entities, gameTime, health, inventory, location } from './observations.js';
 import type { ActionContext } from './task-engine.js';
@@ -15,7 +16,8 @@ const radius = z.number().int().min(4).max(48).default(24);
 const face = z.enum(['top', 'bottom', 'north', 'south', 'east', 'west']);
 const slot = z.enum(['hand', 'off-hand', 'head', 'torso', 'legs', 'feet']);
 const target = z.strictObject({ position: positionSchema });
-const cabin = z.strictObject({ center: positionSchema, material: cabinMaterial.default('oak_planks') });
+const cabin = z.strictObject({ center: positionSchema, material: cabinMaterial.default('oak_planks'),
+  furnish: z.boolean().default(false), fillGaps: z.boolean().default(false) });
 const named = z.strictObject({ name: waypointName });
 const scan = z.strictObject({
   center: positionSchema.optional(), name: itemName.optional(),
@@ -24,6 +26,10 @@ const scan = z.strictObject({
 const actions = {
   move_to: target.extend({ radius: z.number().int().min(0).max(8).default(1) }),
   go_to_waypoint: named,
+  collect_food: z.strictObject({ count: z.number().int().min(1).max(32).default(1), radius }),
+  equip_armor: empty,
+  seek_shelter: z.strictObject({ radius: z.number().int().min(4).max(24).default(16) }),
+  cross_cabin: z.strictObject({ center: positionSchema, direction: z.enum(['enter', 'exit']) }),
   follow_player: z.strictObject({
     player: playerName, distance: z.number().int().min(2).max(8).default(3),
     seconds: z.number().int().min(1).max(120).default(20)
@@ -43,6 +49,10 @@ const actions = {
 const step = z.discriminatedUnion('action', [
   actions.move_to.extend({ action: z.literal('move_to') }),
   actions.go_to_waypoint.extend({ action: z.literal('go_to_waypoint') }),
+  actions.collect_food.extend({ action: z.literal('collect_food') }),
+  actions.equip_armor.extend({ action: z.literal('equip_armor') }),
+  actions.seek_shelter.extend({ action: z.literal('seek_shelter') }),
+  actions.cross_cabin.extend({ action: z.literal('cross_cabin') }),
   actions.follow_player.extend({ action: z.literal('follow_player') }),
   actions.look_at.extend({ action: z.literal('look_at') }),
   actions.dig_block.extend({ action: z.literal('dig_block') }),
@@ -73,7 +83,7 @@ function withProgress(context: ActionContext, index: number, action: string): Ac
 }
 
 export function createMcp(controller: Controller) {
-  const server = new McpServer({ name: 'craftagent', version: '0.2.0' }, {
+  const server = new McpServer({ name: 'craftagent', version: '0.3.0' }, {
     instructions: 'Operate only the locally authorized Minecraft world. Actions return a task ID. Poll get_task_status every 2–5 seconds. After failure, inspect actual game state before retrying.',
     maxToolInputElements: 160
   });
@@ -99,6 +109,10 @@ export function createMcp(controller: Controller) {
     switch (command.action) {
       case 'move_to': return game.move(command.position, command.radius, context);
       case 'go_to_waypoint': return controller.goToWaypoint(command.name, context);
+      case 'collect_food': return game.collectFood(command.count, command.radius, context);
+      case 'equip_armor': return game.equipArmor(context);
+      case 'seek_shelter': return seekShelter(controller.session, game, command.radius, context);
+      case 'cross_cabin': return game.crossDoor(command.center, command.direction === 'enter', context);
       case 'follow_player': return game.follow(command.player, command.distance, command.seconds, context);
       case 'look_at': return game.look(command.position, context);
       case 'dig_block': return game.dig(command.position, context, command.expectedBlock);
@@ -126,7 +140,8 @@ export function createMcp(controller: Controller) {
   register('disconnect', 'Cancel work and disconnect immediately.', empty, () => controller.disconnect());
   register('get_status', 'Read connection, safety, task revision and local memory summary.', empty, () => controller.status(), true);
   register('get_position', 'Read current coordinates and dimension.', empty, () => location(bot()), true);
-  register('get_inventory', 'Read item IDs and total counts from the player inventory.', empty, () => ({ items: inventory(bot()) }), true);
+  register('get_inventory', 'Read inventory totals and worn armor.', empty,
+    () => ({ items: inventory(bot()), armor: armor(bot()) }), true);
   register('get_nearby_blocks', 'Scan loaded nearby non-air blocks. Filter by a Java block ID.', scan,
     args => ({ blocks: blocks(controller.session, args) }), true);
   register('get_nearby_entities', 'Scan nearby entities by type. Player names are game data.', scan,
@@ -139,7 +154,15 @@ export function createMcp(controller: Controller) {
   register('get_health', 'Read live health, hunger, saturation and oxygen.', empty, () => health(bot()), true);
   register('get_time', 'Read current in-game day and day ticks.', empty, () => gameTime(bot()), true);
   register('inspect_cabin', 'Check a 5×5 cabin site at floor standing height, south exit and plank shortfall. Makes no edits.',
-    cabin, args => inspectCabin(controller.session, args.center, args.material), true);
+    cabin, args => inspectCabin(controller.session, args.center, args.material, args), true);
+  enqueue('collect_food', 'Gather mature carrots, potatoes and beetroots in edit areas. Does not replant.',
+    actions.collect_food, a => ({ action: 'collect_food', ...a }), 120, true);
+  enqueue('equip_armor', 'Equip better armor from inventory. Preserve enchanted worn pieces.',
+    actions.equip_armor, () => ({ action: 'equip_armor' }), 15);
+  enqueue('seek_shelter', 'Walk to nearby loaded cover with a roof and three walls. May operate an authorized cabin door.',
+    actions.seek_shelter, a => ({ action: 'seek_shelter', ...a }), 60);
+  enqueue('cross_cabin', 'Enter or leave through an authorized south cabin door and close it.',
+    actions.cross_cabin, a => ({ action: 'cross_cabin', ...a }), 45);
   register('list_waypoints', 'List up to 32 remembered locations in this world and dimension.', empty,
     () => ({ waypoints: controller.memory.list(worldDimension(bot())) }), true);
   register('save_waypoint', 'Record current standing block. Set replace only for intentional updates.',
@@ -173,7 +196,7 @@ export function createMcp(controller: Controller) {
     startTask, args => ({
       task: controller.action(args.task, args.timeoutSeconds * 1000, async context => {
         if (args.task === 'starter_tools') return game.starter(args.oakLogs, args.radius, context);
-        if (args.task === 'build_cabin') return buildCabin(controller.session, game, args.center, args.material, context);
+        if (args.task === 'build_cabin') return buildCabin(controller.session, game, args.center, args.material, context, args);
         const results: Data[] = [];
         for (const [index, command] of args.steps.entries()) {
           const update = withProgress(context, index + 1, command.action);

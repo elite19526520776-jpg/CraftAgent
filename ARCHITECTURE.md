@@ -25,6 +25,14 @@ Progress records are capped in memory. A small world summary is written in a tem
 
 Waypoints are keyed by dimension and case-sensitive name within the configured world. The memory layer accepts older summaries without waypoints and refuses to overwrite unreadable files. Named edits are synchronous and roll back on a failed write. Walking resolves the label at execution time and checks range, ground and clearance. Saving a label grants no permissions.
 
+## Survival and local monitoring
+
+The idle monitor dispatches jobs through the same task engine. Emergency stop and danger take precedence. Food gathering rechecks crop maturity and edit authorization at the target, then verifies inventory gains. Armor selection conservatively skips enchanted gear. Shelter search checks a bounded vertical slice of loaded terrain and yields between rows. Its roof and wall test is a heuristic. Door crossing checks both halves of an approved door, centers the bot, moves through the doorway with a deadline, then confirms closure. An interrupted crossing can leave the door open.
+
+Cabin construction optionally fills supported shallow gaps and installs a matching wooden door and torch. The initial inspection checks all required items before changing terrain. The shell count stays separate from ground repairs and accessories.
+
+The optional loopback HTTP server in `src/dashboard.ts` exposes static files from `dashboard/` and a bounded read-only snapshot. The browser polls once per second. It receives no task inputs, raw results, labels, server address, account, chat or command channel. Stdio remains the sole MCP transport.
+
 ## Error and verification boundaries
 
 The MCP server reports its own domain errors by code and lets the SDK handle protocol validation. Unknown game errors map to fixed messages. Logs, chat, signs, command text, account identifiers and tokens are excluded from MCP game summaries. Viewing local terrain and inventory is based on server-fed client state. The integration harness separately checks the stock Minecraft server's inventory and world for the release task chain.

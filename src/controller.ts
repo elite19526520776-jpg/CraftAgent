@@ -4,6 +4,7 @@ import { Fault } from './fault.js';
 import { WorldMemory, type Waypoint } from './memory.js';
 import { assessDanger, groundIsSafe, retreatTarget } from './safety.js';
 import { GameSession, point, vector, worldDimension } from './session.js';
+import { night, seekShelter, slots, upgrade } from './survival.js';
 import { TaskEngine, type ActionContext, type Runner } from './task-engine.js';
 import type { Bot, BotOptions } from 'mineflayer';
 
@@ -20,6 +21,12 @@ export class Controller {
   private nextEat = 0;
   private eatingFailures = 0;
   private clearSince = 0;
+  private nextFood = 0;
+  private foodFailures = 0;
+  private nextArmor = 0;
+  private armorFailures = 0;
+  private shelteredTonight = false;
+  private automatic = new Map<string, string>();
 
   constructor(readonly config: Config, createBot?: (opts: BotOptions) => Bot) {
     this.memory = new WorldMemory(config);
@@ -45,7 +52,10 @@ export class Controller {
     return this.tasks.start('connect', 30_000, async ({ signal }) => {
       const snapshot = await this.session.start(signal);
       this.clearSince = this.nextTick = this.nextEat = this.seenSafeAt = 0;
-      this.eatingFailures = 0;
+      this.eatingFailures = this.foodFailures = this.armorFailures = 0;
+      this.nextFood = this.nextArmor = 0;
+      this.shelteredTonight = false;
+      this.automatic.clear();
       this.monitor();
       return snapshot;
     });
@@ -96,6 +106,7 @@ export class Controller {
       activeTaskId: this.tasks.activeId ?? null, pending: this.tasks.pending,
       danger: this.danger, retreatTaskId: this.retreat ?? null, lastEnd: this.session.lastEnd ?? null,
       activityRadius: this.config.radius, memoryAvailable: this.memory.available,
+      automatic: Object.fromEntries(this.automatic), dashboardPort: this.config.dashboardPort,
       lastSafePosition: this.memory.safe ?? null, lastTask: this.memory.lastTask ?? null
     };
   }
@@ -149,10 +160,13 @@ export class Controller {
         this.seenSafeAt = now + 1500;
       }
     }
+    if (this.tasks.busy) return;
+    const dark = this.config.autoShelter && night(bot);
+    if (!dark) this.shelteredTonight = false;
     if (this.config.autoEat && this.eatingFailures < 3 && now >= this.nextEat &&
-      !this.tasks.busy && bot.food <= 15 && chooseFood(bot)) {
+      bot.food <= 15 && chooseFood(bot)) {
       this.nextEat = now + 10_000;
-      this.schedule('auto_eat', 7000, async context => {
+      const eating = this.schedule('auto_eat', 7000, async context => {
         try {
           const result = await this.actions.eat(undefined, context);
           this.eatingFailures = 0;
@@ -162,6 +176,40 @@ export class Controller {
           throw error;
         }
       });
+      this.automatic.set('eat', eating.id);
+    } else if (dark && !this.shelteredTonight) {
+      this.shelteredTonight = true;
+      const task = this.schedule('auto_shelter', 60_000, ctx => seekShelter(this.session, this.actions, 16, ctx));
+      this.automatic.set('shelter', task.id);
+    } else if (this.config.autoArmor && now >= this.nextArmor && this.armorFailures < 3 &&
+      slots.some((_, i) => upgrade(bot, i))) {
+      this.nextArmor = now + 5000;
+      const task = this.schedule('auto_armor', 15_000, async ctx => {
+        try {
+          const result = await this.actions.equipArmor(ctx);
+          this.armorFailures = 0;
+          return result;
+        } catch (error) {
+          this.armorFailures++;
+          throw error;
+        }
+      });
+      this.automatic.set('armor', task.id);
+    } else if (this.config.autoFood && worldDimension(bot) === 'overworld' && !night(bot) &&
+      bot.food <= 15 && !chooseFood(bot) &&
+      now >= this.nextFood && this.foodFailures < 3) {
+      this.nextFood = now + 60_000;
+      const task = this.schedule('auto_food', 60_000, async ctx => {
+        try {
+          const result = await this.actions.collectFood(1, 16, ctx);
+          this.foodFailures = 0;
+          return result;
+        } catch (error) {
+          this.foodFailures++;
+          throw error;
+        }
+      });
+      this.automatic.set('food', task.id);
     }
   }
 }

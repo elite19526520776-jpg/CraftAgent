@@ -10,11 +10,16 @@ Core authorized Java play with live observations, deterministic harvesting and c
 - Save named base, mine and resource locations and walk back to them.
 - Select eligible harvesting tools using estimated digging time.
 
+## v0.3.0
+
+- Gather mature crops, equip plain armor and seek nearby night shelter.
+- Add cabin doors, lighting and shallow foundation repairs.
+- Monitor vitals and tasks locally through an optional read-only dashboard.
+
 ## Next minor release
 
-- Add food gathering, armor selection and night shelter behavior.
-- Extend cabins with doors and lighting.
-- Broaden validation on authorized online servers and add a local read-only monitoring view.
+- Add crop replanting and richer shelter checks.
+- Broaden validation on authorized online servers.
 - Expand single-chest and barrel acceptance coverage before adding larger storage types.
 
 ## Later

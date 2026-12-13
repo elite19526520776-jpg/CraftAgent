@@ -6,7 +6,7 @@ import { point, vector } from './session.js';
 const hazards = new Set(['lava', 'fire', 'soul_fire', 'magma_block', 'cactus', 'sweet_berry_bush',
   'powder_snow', 'campfire', 'soul_campfire']);
 const alwaysHostile = new Set(['creeper', 'zombie', 'skeleton', 'husk', 'stray', 'witch', 'phantom',
-  'pillager', 'vindicator', 'bogged', 'breeze', 'warden', 'drowned', 'parched']);
+  'pillager', 'vindicator', 'bogged', 'breeze', 'warden', 'drowned', 'parched', 'slime', 'magma_cube']);
 
 export function threats(bot: Bot) {
   const data = minecraftData(bot.version);

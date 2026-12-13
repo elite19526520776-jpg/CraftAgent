@@ -59,6 +59,14 @@ export class TaskEngine {
     return this.get(task.id);
   }
 
+  recent() {
+    return [...this.history.values()].slice(-8).reverse().map(({ action, state, updatedAt, progress, error }) => ({
+      action, state, updatedAt, error: error?.code,
+      step: progress?.step, placed: progress?.placed, collected: progress?.collected,
+      requested: progress?.requested, needed: progress?.needed
+    }));
+  }
+
   get(id: string): Task {
     const task = this.history.get(id);
     if (!task) throw new Fault('NOT_FOUND');

@@ -8,12 +8,15 @@ import { countItem, location } from './observations.js';
 import { craftBatches, syncWindow } from './crafting.js';
 import { pathGoals, point, vector, worldDimension, type GameSession } from './session.js';
 import type { ActionContext } from './task-engine.js';
+import { groundIsSafe } from './safety.js';
+import { armor, crops, ripe, slots, upgrade } from './survival.js';
 
 const air = new Set(['air', 'cave_air', 'void_air']);
 const natural = /^(?:[a-z_]+_(?:log|stem|ore|leaves|planks|wool)|stone|cobblestone|deepslate|cobbled_deepslate|dirt|grass_block|sand|red_sand|gravel|clay|granite|andesite|diorite|netherrack|crafting_table|glass|bricks|stone_bricks)$/;
 const placement = /^(?:[a-z_]+_(?:planks|log|wool)|stone|cobblestone|dirt|glass|bricks|stone_bricks|crafting_table)$/;
 const harmfulFood = new Set([
-  'rotten_flesh', 'spider_eye', 'poisonous_potato', 'pufferfish', 'suspicious_stew', 'chorus_fruit'
+  'rotten_flesh', 'spider_eye', 'poisonous_potato', 'pufferfish', 'suspicious_stew', 'chorus_fruit',
+  'chicken', 'ominous_bottle'
 ]);
 const faces = {
   top: new Vec3(0, 1, 0), bottom: new Vec3(0, -1, 0), east: new Vec3(1, 0, 0),
@@ -27,7 +30,8 @@ export type Block = NonNullable<ReturnType<Bot['blockAt']>>;
 export function harvestTool(bot: Bot, block: Block, ordinaryDrops = false) {
   const held = bot.heldItem;
   const suitable = (item: Bot['heldItem']) => block.canHarvest(item?.type ?? null) &&
-    !(ordinaryDrops && item?.enchants.some(e => e.name.endsWith('silk_touch')));
+    !(ordinaryDrops && item && (!Array.isArray(item.enchants) ||
+      item.enchants.some(e => !e.name || e.name.endsWith('silk_touch'))));
   const time = (item: Bot['heldItem']) => block.digTime(item?.type ?? null,
     bot.game.gameMode === 'creative', false, !bot.entity.onGround, item?.enchants, bot.entity.effects);
   const keep = suitable(held);
@@ -48,7 +52,7 @@ export function harvestTool(bot: Bot, block: Block, ordinaryDrops = false) {
 export function chooseFood(bot: Bot, item?: string) {
   const data = minecraftData(bot.version);
   const missing = 20 - bot.food;
-  return bot.inventory.items().filter(stack => !harmfulFood.has(stack.name) &&
+  return bot.inventory.items().filter(stack => !harmfulFood.has(stack.name) && !stack.name.endsWith('_bucket') &&
     (!item || item === stack.name) && data.foodsByName[stack.name])
     .sort((a, b) => {
       const quality = (name: string) => {
@@ -122,12 +126,21 @@ export class GameActions {
     return { block: block.name, position: point(block.position), tool: tool?.name ?? null };
   }
 
-  async place(item: string, reference: Position, face: Face, context: ActionContext) {
+  async place(item: string, reference: Position, face: Face, context: ActionContext, fixture = false) {
     const bot = this.bot;
     const side = faces[face];
     const target = vector(reference).plus(side);
     this.requireEdit(target);
-    if (!placement.test(item) || !bot.registry.blocksByName[item]) throw new Fault('NOT_AUTHORIZED');
+    const door = /^(oak|birch|spruce|dark_oak)_door$/.test(item);
+    if ((!placement.test(item) && !(fixture && face === 'top' && (door || item === 'torch'))) ||
+      !bot.registry.blocksByName[item]) throw new Fault('NOT_AUTHORIZED');
+    const upper = target.offset(0, 1, 0);
+    const checkDoor = () => {
+      if (!door) return;
+      this.requireEdit(upper);
+      if (!air.has(this.block(upper).name)) throw new Fault('SITE_BLOCKED');
+    };
+    checkDoor();
     const anchor = this.block(reference);
     if (anchor.boundingBox !== 'block' || anchor.entity || anchor.name === 'crafting_table' || !natural.test(anchor.name)) {
       throw new Fault('NOT_AUTHORIZED');
@@ -144,9 +157,105 @@ export class GameActions {
     if (!air.has(this.block(target).name) || this.block(reference).stateId !== sameAnchor.stateId) {
       throw new Fault('ACTION_FAILED');
     }
+    checkDoor();
     await this.atomic(context, () => bot.placeBlock(sameAnchor, side));
+    if (door) await this.waitDoor(target, item, false, context);
     if (bot.blockAt(target)?.name !== item) throw new Fault('ACTION_FAILED');
     return { block: item, position: point(target) };
+  }
+
+  private async waitDoor(pos: Vec3, item: string, open: boolean, context: ActionContext) {
+    for (let i = 0; i < 25; i++) {
+      checkAbort(context.signal);
+      const lower = this.block(pos);
+      const upper = this.block(pos.offset(0, 1, 0));
+      if (lower.name === item && upper.name === item && lower.getProperties().half === 'lower' &&
+        upper.getProperties().half === 'upper' && [lower, upper].every(b => b.getProperties().open === open)) return;
+      await sleep(60, undefined, { signal: context.signal });
+    }
+    throw new Fault('ACTION_FAILED', { requirement: 'door_state' });
+  }
+
+  async crossDoor(center: Position, enter: boolean, context: ActionContext) {
+    const pos = vector(center).offset(0, 0, 2);
+    const exit = vector(center).offset(0, 0, 3);
+    const item = this.block(pos).name;
+    if (!/^(oak|birch|spruce|dark_oak)_door$/.test(item)) throw new Fault('NOT_FOUND');
+    const door = () => {
+      this.requireEdit(pos);
+      this.requireEdit(pos.offset(0, 1, 0));
+      const block = this.block(pos);
+      const upper = this.block(pos.offset(0, 1, 0));
+      if (block.name !== item || upper.name !== item || block.getProperties().half !== 'lower' ||
+        upper.getProperties().half !== 'upper' || block.getProperties().powered ||
+        !['north', 'south'].includes(String(block.getProperties().facing))) throw new Fault('SITE_BLOCKED');
+      return block;
+    };
+    const toggle = async (open: boolean) => {
+      const block = door();
+      if (block.getProperties().open === open) return;
+      if (Object.values(this.bot.entities).some(e => e.type === 'player' && e.position.floored().equals(pos))) {
+        throw new Fault('SITE_BLOCKED');
+      }
+      await this.atomic(context, () => this.bot.activateBlock(block));
+      await this.waitDoor(pos, item, open, context);
+    };
+    door();
+    await this.move(enter ? exit : center, 0, context);
+    const bot = this.bot;
+    const destination = (enter ? vector(center) : exit).offset(0.5, 0, 0.5);
+    const start = enter ? exit : vector(center);
+    const deadline = Date.now() + 6000;
+    // Keep the crossing on the center line. Pathfinder treats open doors as solid blocks.
+    const walk = async (target: Vec3, crossing: boolean) => {
+      try {
+        while (bot.entity.position.distanceTo(target) > 0.24) {
+          checkAbort(context.signal);
+          this.session.guard(target);
+          const delta = target.minus(bot.entity.position);
+          if (Date.now() >= deadline || Math.abs(delta.y) > 0.35 ||
+            (crossing && !door().getProperties().open)) throw new Fault('NO_PATH');
+          await bot.look(Math.atan2(-delta.x, -delta.z), 0, true);
+          checkAbort(context.signal);
+          bot.setControlState('forward', true);
+          await sleep(40, undefined, { signal: context.signal });
+        }
+      } finally {
+        bot.setControlState('forward', false);
+      }
+      await sleep(220, undefined, { signal: context.signal });
+    };
+    await walk(start.offset(0.5, 0, 0.5), false);
+    for (let z = 0; z <= 3; z++) {
+      const p = vector(center).offset(0, 0, z);
+      if (!groundIsSafe(bot, p) && (z !== 2 || this.block(p.offset(0, -1, 0)).boundingBox !== 'block')) {
+        throw new Fault('SITE_BLOCKED');
+      }
+    }
+    await toggle(true);
+    await walk(destination, true);
+    if (!bot.entity.position.floored().equals(destination.floored())) throw new Fault('NO_PATH');
+    await toggle(false);
+    return { ...location(bot), reached: true, doorClosed: true };
+  }
+
+  async equipArmor(context: ActionContext) {
+    const bot = this.bot;
+    const changed = [];
+    for (const [index, slot] of slots.entries()) {
+      checkAbort(context.signal);
+      const piece = upgrade(bot, index);
+      if (!piece) continue;
+      await this.atomic(context, async () => {
+        await bot.equip(piece, slot);
+        checkAbort(context.signal);
+        await syncWindow(bot, bot.inventory);
+      });
+      if (bot.inventory.slots[bot.getEquipmentDestSlot(slot)]?.type !== piece.type) throw new Fault('ACTION_FAILED');
+      changed.push(slot);
+      context.update({ step: 'armor', changed: changed.length });
+    }
+    return { changed, equipped: armor(bot) };
   }
 
   async equip(item: string, slot: Slot, context: ActionContext) {
@@ -179,6 +288,56 @@ export class GameActions {
     const crafted = countItem(bot, entry.id) - before;
     if (crafted < count) throw new Fault('ACTION_FAILED', { crafted });
     return { item, crafted, inventoryCount: countItem(bot, entry.id), batches };
+  }
+
+  async collectFood(count: number, radius: number, context: ActionContext) {
+    const bot = this.bot;
+    const data = minecraftData(bot.version);
+    const origin = bot.entity.position.clone();
+    const ids = crops.map(name => data.blocksByName[name]!.id);
+    const food = ['carrot', 'potato', 'beetroot'].map(name => data.itemsByName[name]!.id);
+    const before = food.map(id => countItem(bot, id));
+    const delta = () => food.map((id, i) => Math.max(0, countItem(bot, id) - before[i]!));
+    const total = () => delta().reduce((sum, n) => sum + n, 0);
+    const tried = new Set<string>();
+    let harvested = 0;
+    let failures = 0;
+    while (total() < count && failures < 3 && tried.size < 32) {
+      checkAbort(context.signal);
+      const [p] = bot.findBlocks({ point: origin, maxDistance: radius, count: 1, matching: ids,
+        useExtraInfo: b => ripe(b) && this.session.inRange(b.position) && !tried.has(b.position.toString()) &&
+          canEdit(this.session.config, worldDimension(bot), b.position) });
+      if (!p) break;
+      tried.add(p.toString());
+      const previous = total();
+      try {
+        this.requireEdit(p);
+        const soil = this.block(p.offset(0, -1, 0));
+        if (soil.name !== 'farmland') throw new Fault('NO_PATH');
+        await this.approach(soil, context);
+        checkAbort(context.signal);
+        this.requireEdit(p);
+        const crop = this.block(p);
+        if (!ripe(crop) || !bot.canDigBlock(crop) || !this.visibleFace(soil)) throw new Fault('NO_PATH');
+        const existing = new Set(Object.keys(bot.entities));
+        const id = food[ids.indexOf(crop.type)]!;
+        await bot.dig(crop, true, faces.top);
+        checkAbort(context.signal);
+        if (this.block(p).type === crop.type) throw new Fault('ACTION_FAILED');
+        harvested++;
+        await this.pickUp(id, p, existing, () => total() > previous, context);
+        await this.atomic(context, () => syncWindow(bot, bot.inventory));
+      } catch (error) {
+        checkAbort(context.signal);
+        if (!(error instanceof Fault) || !['NO_PATH', 'NOT_FOUND'].includes(error.code)) throw error;
+      }
+      failures = total() > previous ? 0 : failures + 1;
+      context.update({ step: 'food', harvested, collected: total(), requested: count });
+    }
+    const items = delta().flatMap((n, i) => n ? [{ item: data.items[food[i]!]!.name, count: n }] : []);
+    const result = { harvested, collected: total(), requested: count, items };
+    if (total() < count) throw new Fault(failures >= 3 ? 'NO_PATH' : 'NOT_FOUND', result);
+    return result;
   }
 
   async collect(name: string, count: number, radius: number, context: ActionContext) {
@@ -236,6 +395,8 @@ export class GameActions {
     await this.equip(food.name, 'hand', context);
     // Consumption can be stopped with deactivateItem, so a safety retreat may reuse the session.
     await bot.consume();
+    // The held slot update can precede the health packet.
+    for (let i = 0; i < 12 && bot.food <= before; i++) await sleep(50, undefined, { signal: context.signal });
     checkAbort(context.signal);
     if (bot.food <= before) throw new Fault('ACTION_FAILED');
     return { ate: true, item: food.name, food: bot.food, previousFood: before };
@@ -311,15 +472,19 @@ export class GameActions {
     const bot = this.bot;
     const current = bot.entity.position.floored();
     const candidates = [
-      current.offset(1, -1, 0), current.offset(-1, -1, 0), current.offset(0, -1, 1), current.offset(0, -1, -1),
-      current.offset(2, -1, 0), current.offset(-2, -1, 0), current.offset(0, -1, 2), current.offset(0, -1, -2)
+      current.offset(2, -1, 0), current.offset(-2, -1, 0), current.offset(0, -1, 2), current.offset(0, -1, -2),
+      current.offset(1, -1, 0), current.offset(-1, -1, 0), current.offset(0, -1, 1), current.offset(0, -1, -1)
     ];
     for (const candidate of candidates) {
       const floor = bot.blockAt(candidate);
       const target = candidate.offset(0, 1, 0);
-      if (!floor || floor.boundingBox !== 'block' || floor.entity || !natural.test(floor.name) ||
+      const feet = bot.entity.position;
+      // The hitbox can extend into a neighboring cell even with the bot's feet outside it.
+      const overlaps = Math.abs(feet.x - target.x - 0.5) < 0.82 && Math.abs(feet.z - target.z - 0.5) < 0.82;
+      if (!floor || floor.boundingBox !== 'block' || floor.entity || !natural.test(floor.name) || overlaps ||
         !air.has(bot.blockAt(target)?.name ?? '') || !this.session.inRange(target) ||
-        !canEdit(this.session.config, worldDimension(bot), target)) continue;
+        !canEdit(this.session.config, worldDimension(bot), target) || !this.visibleFace(floor)) continue;
+      if (Object.values(bot.entities).some(entity => entity.position.floored().equals(target))) continue;
       return (await this.place('crafting_table', candidate, 'top', context)).position;
     }
     throw new Fault('NOT_FOUND', { requirement: 'authorized_table_site' });
@@ -376,7 +541,12 @@ export class GameActions {
     if (this.visibleFace(block)) return;
     const bot = this.bot;
     const goal = new pathGoals.GoalLookAtBlock(block.position, bot.world, { reach: 4.25 });
-    await this.goto(goal, block.position, context);
+    try {
+      await this.goto(goal, block.position, context);
+    } catch (error) {
+      // A partial route can end within actual reach even if the goal's grid estimate failed.
+      if (!(error instanceof Fault) || error.code !== 'NO_PATH' || !this.visibleFace(block)) throw error;
+    }
     if (!this.visibleFace(block)) throw new Fault('NO_PATH', { phase: 'approach', position: point(block.position) });
   }
 

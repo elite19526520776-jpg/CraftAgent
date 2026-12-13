@@ -49,7 +49,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
       throw new Fault('NOT_AUTHORIZED');
     }
     return { allowed, auth, host, port, username, version, worldKey, dataDir, areas, containers, radius,
-      autoEat: env.CRAFTAGENT_AUTO_EAT !== '0' };
+      autoEat: env.CRAFTAGENT_AUTO_EAT !== '0',
+      autoFood: env.CRAFTAGENT_AUTO_FOOD === '1',
+      autoArmor: env.CRAFTAGENT_AUTO_ARMOR === '1',
+      autoShelter: env.CRAFTAGENT_AUTO_SHELTER === '1',
+      dashboardPort: z.coerce.number().int().min(0).max(65535).parse(env.CRAFTAGENT_DASHBOARD_PORT ?? '0') };
   } catch (error) {
     if (error instanceof Fault) throw error;
     throw new Fault('INVALID_ARGUMENT');

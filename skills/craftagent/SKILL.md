@@ -21,6 +21,6 @@ Load only the references relevant to the current step.
 
 - [Gameplay](references/gameplay.md) for gathering, crafting, and following.
 - [Tools](references/tools.md) for parameters, results, and timing.
-- [Survival](references/survival.md) for hunger, hazards, and recovery.
+- [Survival](references/survival.md) for food gathering, armor, night shelter, hazards and recovery.
 - [Building](references/building.md) for cabin inspection, construction, waypoints, and storage.
 - [Troubleshooting](references/troubleshooting.md) for authentication, paths, permission errors, and partial tasks.

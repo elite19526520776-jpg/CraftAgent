@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CraftAgent · Monitor</title>
+<link rel="stylesheet" href="/style.css">
+<script defer src="/app.js"></script>
+</head>
+<body>
+<header><div class="bar">
+<svg aria-hidden="true" viewBox="0 0 40 44" width="34" height="38"><path fill="#8cd9ab" d="M1 11 20 1l19 10-19 11z"/><path fill="#477a74" d="M1 11v22l19 10V21z"/><path fill="#345459" d="M39 11v22L20 43V21z"/><path fill="#5cb688" d="m1 11 19 10v10l-6-3v-4l-7-4v5l-6-3z"/><path fill="#3f936d" d="M39 11 20 21v10l8-4v-4l5-3v5l6-3z"/></svg>
+<strong>CraftAgent</strong><span class="subtitle" data-en="World monitor">世界监控</span>
+<span class="right" id="live" role="status">…</span><button id="lang" type="button">EN</button></div></header>
+<main>
+<section class="scene">
+<canvas width="400" height="90" aria-hidden="true"></canvas>
+<div class="copy"><div id="version"></div><h1 id="dimension">…</h1>
+<div class="position" id="position"></div></div>
+<div id="clock"></div>
+</section>
+<div class="columns">
+<div>
+<section><h2 data-en="Survival">生存状态</h2><div id="meters"></div>
+<div id="danger"></div>
+<h3 data-en="Equipped armor">穿戴护甲</h3><div id="armor"></div></section>
+<section><h2><span data-en="Inventory">背包</span><small id="total"></small></h2><div id="items"></div></section>
+</div>
+<section class="jobs"><h2><span data-en="Activity">任务动态</span><small id="pending"></small></h2><div id="tasks"></div></section>
+</div>
+<footer><span data-en="Local · Read only">仅限本机 · 只读</span><span id="updated"></span></footer>
+</main>
+</body></html>
