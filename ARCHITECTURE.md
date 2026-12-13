@@ -7,7 +7,7 @@
 | Bot Engine | Own one Minecraft client. Translate actions to pathfinding, recipes and confirmed game-state changes | `src/session.ts`, `src/actions.ts`, `src/observations.ts` |
 | Task Engine | Serialize actions. Track queue, deadline, cancellation, progress, and terminal result | `src/task-engine.ts` |
 | Safety Engine | Enforce session authorization, edit grants, container coordinates, danger and emergency stop | `src/config.ts`, `src/controller.ts`, `src/safety.ts` |
-| Memory | Keep the latest progress summary and last safe point per configured world | `src/memory.ts` |
+| Memory | Keep task progress, the last safe point and up to 32 named waypoints per world | `src/memory.ts` |
 
 ## Ownership and flow
 
@@ -18,6 +18,12 @@ Observations read only local Mineflayer state and return bounded summaries. Posi
 The safety monitor responds to physics and health events on a capped cadence. It uses live vitals, hazard blocks and hostile entity distance. A danger transition cancels normal work. The monitor can schedule one retreat to a recently visited safe point while the condition persists. Automatic eating runs in the same scheduler while idle. The emergency latch stays on for the lifetime of the process until an explicitly authorized `connect` with `resume: true`.
 
 Progress records are capped in memory. A small world summary is written in a temporary file and replaced by rename. Scope is a hash of the configured host, port and world ID. Persistent records supply context but never resume unfinished jobs automatically. Run one process per account and set a different world ID for a different save at the same address.
+
+## Construction and waypoints
+
+`src/cabin.ts` plans 55 placements with known supporting neighbors. The site must fit the edit grant, including the interior. The worker checks ground, occupancy, exit, and material supply before moving and again at the center. It delegates each change to the ordinary guarded placement operation. Final verification reads all 75 cells. A subsequent run skips matching blocks. Interrupted or obstructed builds can require manual recovery.
+
+Waypoints are keyed by dimension and case-sensitive name within the configured world. The memory layer accepts older summaries without waypoints and refuses to overwrite unreadable files. Named edits are synchronous and roll back on a failed write. Walking resolves the label at execution time and checks range, ground and clearance. Saving a label grants no permissions.
 
 ## Error and verification boundaries
 

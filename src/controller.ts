@@ -1,10 +1,10 @@
 import { GameActions, chooseFood, type Face, type Slot } from './actions.js';
 import type { Config, Position } from './config.js';
 import { Fault } from './fault.js';
-import { WorldMemory } from './memory.js';
+import { WorldMemory, type Waypoint } from './memory.js';
 import { assessDanger, groundIsSafe, retreatTarget } from './safety.js';
 import { GameSession, point, vector, worldDimension } from './session.js';
-import { TaskEngine, type Runner } from './task-engine.js';
+import { TaskEngine, type ActionContext, type Runner } from './task-engine.js';
 import type { Bot, BotOptions } from 'mineflayer';
 
 export class Controller {
@@ -68,6 +68,25 @@ export class Controller {
     this.session.guard();
     if (this.danger.reasons.length) throw new Fault('DANGER', this.danger);
     return this.schedule(name, timeout, run);
+  }
+
+  saveWaypoint(name: string, kind: Waypoint['kind'], replace: boolean) {
+    this.session.guard();
+    const bot = this.session.current();
+    const position = point(bot.entity.position.floored());
+    this.session.guard(position);
+    if (!bot.entity.onGround || !groundIsSafe(bot, position)) throw new Fault('NO_PATH');
+    return this.memory.save({ name, kind, dimension: worldDimension(bot), position }, replace);
+  }
+
+  async goToWaypoint(name: string, context: ActionContext) {
+    const bot = this.session.current();
+    const { position } = this.memory.find(worldDimension(bot), name);
+    this.session.guard(position);
+    if (!groundIsSafe(bot, position)) throw new Fault('NO_PATH', { requirement: 'loaded_safe_waypoint' });
+    const result = await this.actions.move(position, 0, context);
+    if (!groundIsSafe(bot, position)) throw new Fault('NO_PATH');
+    return result;
   }
 
   status() {

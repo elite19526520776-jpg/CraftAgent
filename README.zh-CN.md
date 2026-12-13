@@ -9,13 +9,24 @@ CraftAgent 让你的 AI 在获准进入的 Minecraft Java 版世界里观察、�
 1. 安装 Node.js 24 LTS 或较新的 Node.js 22 LTS。在 CraftAgent 源码目录运行 `npm run setup`。Windows PowerShell 执行 `Copy-Item .env.example .env`，macOS 和 Linux 执行 `cp .env.example .env`。
 2. 编辑 `.env`，填写 `CRAFTAGENT_HOST`、`CRAFTAGENT_PORT`、`CRAFTAGENT_VERSION` 和 `CRAFTAGENT_USERNAME`。确认服务器允许该机器人后，设 `CRAFTAGENT_ALLOW_CONNECT=1`。修改方块需填写 `CRAFTAGENT_EDIT_AREAS`，箱桶操作需填写 `CRAFTAGENT_CONTAINERS`。见下方配置说明。
 3. 正版认证使用 `CRAFTAGENT_AUTH=microsoft`，在本机终端运行 `npm run auth`，在微软网页输入临时设备码。账号需拥有 Java 版并有服务器准入权限。设备码、账号凭证和令牌请留在本机登录流程中。
-4. 把 `craftagent-skill-v0.1.0.zip` 解压到 `$HOME/.agents/skills/`，确保最终路径是 `$HOME/.agents/skills/craftagent/SKILL.md`。也可以直接复制源码目录 `skills/craftagent`。仅在当前项目使用时，放在项目的 `.agents/skills/`。安装 Skill 只会提供操作指引，游戏连接由 MCP 进程建立。[Codex Skill 安装说明](https://learn.chatgpt.com/docs/build-skills)
+4. 把 `craftagent-skill-v0.2.0.zip` 解压到 `$HOME/.agents/skills/`，确保最终路径是 `$HOME/.agents/skills/craftagent/SKILL.md`。也可以直接复制源码目录 `skills/craftagent`。仅在当前项目使用时，放在项目的 `.agents/skills/`。安装 Skill 只会提供操作指引，游戏连接由 MCP 进程建立。[Codex Skill 安装说明](https://learn.chatgpt.com/docs/build-skills)
 5. 把 [MCP 配置样例](examples/codex.config.toml) 合并到 `~/.codex/config.toml`。将脚本路径与 `cwd` 改为本机绝对路径。Windows 可使用 `C:/Projects/CraftAgent` 格式。Node 未加入 Codex 的 PATH 时填写 Node 可执行文件的绝对路径。[Codex MCP 配置说明](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
 6. 新建 Codex 本机会话，用 `codex mcp list` 检查注册，并输入「用 $craftagent 进入我配置的 Minecraft 世界，看看周围有什么」。连接任务成功后，`get_status` 会报告 `connected`。
 
-使用预编译包时，把 `craftagent-0.1.0.tgz` 解压到独立目录，进入解压后的 `package/`，运行 `npm ci --omit=dev` 以使用包内锁文件。将该目录用作上面的配置与 MCP 工作目录。
+使用预编译包时，把 `craftagent-0.2.0.tgz` 解压到独立目录，进入解压后的 `package/`，运行 `npm ci --omit=dev` 以使用包内锁文件。将该目录用作上面的配置与 MCP 工作目录。
 
 需要在本机前台启动 MCP 时，在源码目录运行 `npm start`，或者调用 Windows 的 `scripts/start.ps1` 与 macOS/Linux 的 `sh scripts/start.sh`。进程通过 stdio 等候 MCP 请求。Codex 正常使用时会直接启动它。
+
+## v0.2.0 木屋与地点记忆
+
+从[版本发布页](https://github.com/elite19526520776-jpg/CraftAgent/releases/tag/v0.2.0)下载配套的 MCP 程序包和 Skill。升级时保留原有 `.env` 和世界标识，更新 MCP 的路径，替换 Skill 后重启客户端。
+
+- 「把当前位置记为基地，建好木屋后走回来。」
+- 「检查以我指定坐标为中心的授权空地，橡木木板够用就建一座小木屋。」
+
+`inspect_cabin` 使用站立时脚部所在方块的整数坐标。场地须有 5×5 的平地，上方三层可编辑，南侧（+Z）留出通行空间。地面支持草方块、泥土、石头、圆石、砖块、石砖和支持的木板。使用 `start_task` 的 `build_cabin` 一次完成墙面和平顶。新建需要 55 块同种木板，可选橡木、云杉、白桦或深色橡木。中断后可复查现场并跳过已匹配的方块。入口敞开，暂不自动清场、装门、照明或布置家具。
+
+每个世界最多保存 32 个地点，按维度区分，支持中文名称。返回时目标必须在活动半径内、已加载且可安全站立。同名覆盖需要显式指定。采集时程序会按挖掘时间选择合适工具。详见[工具参数](skills/craftagent/references/tools.md)。
 
 ## 配置活动范围
 

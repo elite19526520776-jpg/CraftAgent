@@ -24,6 +24,27 @@ export type Face = keyof typeof faces;
 export type Slot = 'hand' | 'off-hand' | 'head' | 'torso' | 'legs' | 'feet';
 export type Block = NonNullable<ReturnType<Bot['blockAt']>>;
 
+export function harvestTool(bot: Bot, block: Block, ordinaryDrops = false) {
+  const held = bot.heldItem;
+  const suitable = (item: Bot['heldItem']) => block.canHarvest(item?.type ?? null) &&
+    !(ordinaryDrops && item?.enchants.some(e => e.name.endsWith('silk_touch')));
+  const time = (item: Bot['heldItem']) => block.digTime(item?.type ?? null,
+    bot.game.gameMode === 'creative', false, !bot.entity.onGround, item?.enchants, bot.entity.effects);
+  const keep = suitable(held);
+  let best = keep ? held : null;
+  let fastest = keep ? time(held) : Infinity;
+  for (const item of bot.inventory.items()) {
+    if (!/_(pickaxe|axe|shovel|hoe)$|^shears$/.test(item.name) || !suitable(item)) continue;
+    const duration = time(item);
+    if (duration < fastest) {
+      best = item;
+      fastest = duration;
+    }
+  }
+  if (!best && !keep) throw new Fault('NOT_FOUND', { requirement: 'harvest_tool', block: block.name });
+  return best;
+}
+
 export function chooseFood(bot: Bot, item?: string) {
   const data = minecraftData(bot.version);
   const missing = 20 - bot.food;
@@ -80,16 +101,15 @@ export class GameActions {
     return { yaw: this.bot.entity.yaw, pitch: this.bot.entity.pitch, target };
   }
 
-  async dig(target: Position, context: ActionContext, expected?: string) {
+  async dig(target: Position, context: ActionContext, expected?: string, ordinaryDrops = false) {
     let block = this.editableBlock(target, expected);
     await this.approach(block, context);
     block = this.editableBlock(target, block.name);
     const bot = this.bot;
-    const previous = bot.heldItem?.type ?? null;
-    if (!block.canHarvest(previous)) {
-      const tool = bot.inventory.items().find(item => block.canHarvest(item.type));
-      if (!tool) throw new Fault('NOT_FOUND', { requirement: 'harvest_tool', block: block.name });
+    const tool = harvestTool(bot, block, ordinaryDrops);
+    if (tool && tool !== bot.heldItem) {
       await this.atomic(context, () => bot.equip(tool, 'hand'));
+      if (bot.heldItem?.type !== tool.type) throw new Fault('ACTION_FAILED');
     }
     checkAbort(context.signal);
     this.editableBlock(target, block.name);
@@ -99,7 +119,7 @@ export class GameActions {
     checkAbort(context.signal);
     const updated = bot.blockAt(block.position);
     if (!updated || updated.type === block.type) throw new Fault('ACTION_FAILED');
-    return { block: block.name, position: point(block.position) };
+    return { block: block.name, position: point(block.position), tool: tool?.name ?? null };
   }
 
   async place(item: string, reference: Position, face: Face, context: ActionContext) {
@@ -188,7 +208,7 @@ export class GameActions {
       const previous = delta();
       const existing = new Set(Object.keys(bot.entities));
       try {
-        await this.dig(target, context, name);
+        await this.dig(target, context, name, drop.name !== name);
         mined += 1;
         await this.pickUp(drop.id, target, existing, () => delta() > previous, context);
       } catch (error) {

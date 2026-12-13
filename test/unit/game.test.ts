@@ -7,6 +7,9 @@ import minecraftData from 'minecraft-data';
 import { Vec3 } from 'vec3';
 import { describe, expect, it, vi } from 'vitest';
 import { loadConfig } from '../../src/config.js';
+import { harvestTool, type Block } from '../../src/actions.js';
+import { buildCabin, cabinPlan, inspectCabin } from '../../src/cabin.js';
+import { Fault } from '../../src/fault.js';
 import { Controller } from '../../src/controller.js';
 import { assessDanger, retreatTarget } from '../../src/safety.js';
 import { health, inventory, location } from '../../src/observations.js';
@@ -29,11 +32,11 @@ function gameFixture() {
     const name = patches.get(position.toString()) ?? (position.y < 64 ? 'stone' : 'air');
     const type = data.blocksByName[name]!.id;
     return { name, type, stateId: type, position, boundingBox: name === 'air' ? 'empty' : 'block',
-      canHarvest: () => true, diggable: name !== 'air', entity: null };
+      canHarvest: () => true, digTime: () => 1000, diggable: name !== 'air', entity: null };
   };
   const slots: Record<number, ReturnType<typeof stack>> = {};
   const fake = Object.assign(events, {
-    entity, entities: {} as Record<string, { name: string; position: Vec3 }>,
+    entity, entities: {} as Record<string, { name: string; type?: string; position: Vec3 }>,
     game: { dimension: 'overworld' }, health: 20, food: 20, oxygenLevel: 20, foodSaturation: 5,
     registry: data, version: '1.21.4', usingHeldItem: false, inventory: {
       items: () => items, count: (id: number) => items.find(item => item.type === id)?.count ?? 0, slots
@@ -67,8 +70,86 @@ function gameFixture() {
     queueMicrotask(() => events.emit('spawn'));
     return bot;
   });
-  return { bot, fake, controller, events };
+  return { bot, fake, controller, events, patches, stack, items };
 }
+
+describe('cabin and navigation simulation', () => {
+  it('orders 55 unique placements on supported faces and leaves a two-block entrance', () => {
+    const { plan, entrance, ground } = cabinPlan(origin);
+    const key = (p: { x: number; y: number; z: number }) => new Vec3(p.x, p.y, p.z).toString();
+    const supported = new Set(ground.map(key));
+    expect(plan).toHaveLength(55);
+    for (const { reference, position } of plan) {
+      expect(supported.has(key(reference))).toBe(true);
+      expect(supported.has(key(position))).toBe(false);
+      supported.add(key(position));
+    }
+    expect(supported.has(key(entrance))).toBe(false);
+    expect(supported.has(key({ ...entrance, y: entrance.y + 1 }))).toBe(false);
+    expect(plan.filter(p => p.position.y === 66)).toHaveLength(25);
+  });
+
+  it('prevents partial builds on a bad site, missing supplies, or incomplete grant', async () => {
+    const { controller, fake, patches } = gameFixture();
+    await controller.session.start(ctx().signal);
+    const build = (center = origin) => buildCabin(controller.session, controller.actions, center, 'oak_planks', ctx());
+    await expect(build()).rejects.toMatchObject({ code: 'SITE_BLOCKED' });
+    patches.clear();
+    await expect(build(new Vec3(7, 64, 0))).rejects.toMatchObject({ code: 'NOT_AUTHORIZED' });
+    await expect(build()).rejects.toMatchObject({ code: 'NOT_FOUND', details: { missing: 55 } });
+    patches.set(origin.offset(0, -1, 0).toString(), 'water');
+    await expect(build()).rejects.toMatchObject({ code: 'SITE_BLOCKED' });
+    patches.clear();
+    patches.set(origin.offset(0, 0, 3).toString(), 'stone');
+    await expect(build()).rejects.toMatchObject({ code: 'SITE_BLOCKED' });
+    patches.clear();
+    fake.entities.visitor = { name: 'player', type: 'player', position: origin.clone() };
+    await expect(build()).rejects.toMatchObject({ code: 'SITE_BLOCKED' });
+    expect(fake.pathfinder.goto).not.toHaveBeenCalled();
+  });
+
+  it('aborts between placements and counts only matching shell blocks for a retry', async () => {
+    const { controller, patches, stack, items } = gameFixture();
+    await controller.session.start(ctx().signal);
+    patches.clear();
+    items.push(stack('oak_planks', 55));
+    const cancel = new AbortController();
+    const place = vi.spyOn(controller.actions, 'place').mockImplementation(async (block, reference) => {
+      const position = new Vec3(reference.x, reference.y + 1, reference.z);
+      patches.set(position.toString(), block);
+      cancel.abort(new Fault('CANCELLED'));
+      return { block, position };
+    });
+    await expect(buildCabin(controller.session, controller.actions, origin, 'oak_planks',
+      { ...ctx(), signal: cancel.signal })).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(place).toHaveBeenCalledOnce();
+    expect(inspectCabin(controller.session, origin, 'oak_planks')).toMatchObject({ existing: 1, needed: 54 });
+    expect(() => inspectCabin(controller.session, origin, 'spruce_planks')).toThrow(Fault);
+  });
+
+  it('refuses blocked or distant waypoint destinations before starting a path', async () => {
+    const { controller, patches, fake } = gameFixture();
+    await controller.session.start(ctx().signal);
+    const base = controller.saveWaypoint('home', 'base', false);
+    patches.set(origin.toString(), 'lava');
+    await expect(controller.goToWaypoint('home', ctx())).rejects.toMatchObject({ code: 'NO_PATH' });
+    controller.memory.save({ ...base, position: { x: 200, y: 64, z: 0 } }, true);
+    await expect(controller.goToWaypoint('home', ctx())).rejects.toMatchObject({ code: 'OUT_OF_RANGE' });
+    expect(fake.pathfinder.goto).not.toHaveBeenCalled();
+  });
+
+  it('chooses the fastest eligible pick and filters Silk Touch for ordinary stone drops', () => {
+    const wood = { type: 1, name: 'wooden_pickaxe', enchants: [] };
+    const stone = { type: 2, name: 'stone_pickaxe', enchants: [] };
+    const silk = { type: 3, name: 'diamond_pickaxe', enchants: [{ name: 'silk_touch' }] };
+    const bot = { heldItem: wood, inventory: { items: () => [wood, stone, silk] },
+      entity: { onGround: true }, game: {} } as unknown as Bot;
+    const block = { canHarvest: (id: number) => id > 0, digTime: (id: number) => 1000 / id } as unknown as Block;
+    expect(harvestTool(bot, block)).toBe(silk);
+    expect(harvestTool(bot, block, true)).toBe(stone);
+    expect(() => harvestTool(bot, { canHarvest: () => false } as unknown as Block)).toThrow(Fault);
+  });
+});
 
 describe('game adapter simulation', () => {
   it('reads game state, moves to a path goal and refuses out-of-bounds movement', async () => {

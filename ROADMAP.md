@@ -4,11 +4,16 @@
 
 Core authorized Java play with live observations, deterministic harvesting and crafting, following, survival monitoring, task controls, and Codex setup.
 
+## v0.2.0
+
+- Inspect and build a simple wooden cabin, verify the shell and resume matching partial builds.
+- Save named base, mine and resource locations and walk back to them.
+- Select eligible harvesting tools using estimated digging time.
+
 ## Next minor release
 
-- Add a simple cabin routine with site checks, materials tally, and placement verification.
-- Add food gathering, equipment ranking, and a reliable night shelter routine.
-- Add named base, mine and resource locations with scoped memory.
+- Add food gathering, armor selection and night shelter behavior.
+- Extend cabins with doors and lighting.
 - Broaden validation on authorized online servers and add a local read-only monitoring view.
 - Expand single-chest and barrel acceptance coverage before adding larger storage types.
 

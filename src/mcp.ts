@@ -2,6 +2,9 @@ import { McpServer, type CallToolResult } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { itemName, playerName, positionSchema } from './config.js';
 import type { Controller } from './controller.js';
+import { buildCabin, cabinMaterial, inspectCabin } from './cabin.js';
+import { waypointKind, waypointName } from './memory.js';
+import { worldDimension } from './session.js';
 import { errorResult, Fault } from './fault.js';
 import { blocks, entities, gameTime, health, inventory, location } from './observations.js';
 import type { ActionContext } from './task-engine.js';
@@ -12,12 +15,15 @@ const radius = z.number().int().min(4).max(48).default(24);
 const face = z.enum(['top', 'bottom', 'north', 'south', 'east', 'west']);
 const slot = z.enum(['hand', 'off-hand', 'head', 'torso', 'legs', 'feet']);
 const target = z.strictObject({ position: positionSchema });
+const cabin = z.strictObject({ center: positionSchema, material: cabinMaterial.default('oak_planks') });
+const named = z.strictObject({ name: waypointName });
 const scan = z.strictObject({
   center: positionSchema.optional(), name: itemName.optional(),
   radius: z.number().int().min(1).max(24).default(12), limit: z.number().int().min(1).max(24).default(12)
 });
 const actions = {
   move_to: target.extend({ radius: z.number().int().min(0).max(8).default(1) }),
+  go_to_waypoint: named,
   follow_player: z.strictObject({
     player: playerName, distance: z.number().int().min(2).max(8).default(3),
     seconds: z.number().int().min(1).max(120).default(20)
@@ -36,6 +42,7 @@ const actions = {
 
 const step = z.discriminatedUnion('action', [
   actions.move_to.extend({ action: z.literal('move_to') }),
+  actions.go_to_waypoint.extend({ action: z.literal('go_to_waypoint') }),
   actions.follow_player.extend({ action: z.literal('follow_player') }),
   actions.look_at.extend({ action: z.literal('look_at') }),
   actions.dig_block.extend({ action: z.literal('dig_block') }),
@@ -49,6 +56,7 @@ const step = z.discriminatedUnion('action', [
   actions.withdraw_items.extend({ action: z.literal('withdraw_items') })
 ]);
 const startTask = z.discriminatedUnion('task', [
+  cabin.extend({ task: z.literal('build_cabin'), timeoutSeconds: z.number().int().min(15).max(300).default(180) }),
   z.strictObject({ task: z.literal('starter_tools'), oakLogs: z.number().int().min(3).max(8).default(3), radius,
     timeoutSeconds: z.number().int().min(15).max(300).default(180) }),
   z.strictObject({ task: z.literal('sequence'), steps: z.array(step).min(1).max(12),
@@ -65,7 +73,7 @@ function withProgress(context: ActionContext, index: number, action: string): Ac
 }
 
 export function createMcp(controller: Controller) {
-  const server = new McpServer({ name: 'craftagent', version: '0.1.0' }, {
+  const server = new McpServer({ name: 'craftagent', version: '0.2.0' }, {
     instructions: 'Operate only the locally authorized Minecraft world. Actions return a task ID. Poll get_task_status every 2–5 seconds. After failure, inspect actual game state before retrying.',
     maxToolInputElements: 160
   });
@@ -90,6 +98,7 @@ export function createMcp(controller: Controller) {
   function execute(command: Step, context: ActionContext): Promise<Data> {
     switch (command.action) {
       case 'move_to': return game.move(command.position, command.radius, context);
+      case 'go_to_waypoint': return controller.goToWaypoint(command.name, context);
       case 'follow_player': return game.follow(command.player, command.distance, command.seconds, context);
       case 'look_at': return game.look(command.position, context);
       case 'dig_block': return game.dig(command.position, context, command.expectedBlock);
@@ -129,6 +138,17 @@ export function createMcp(controller: Controller) {
   }), true);
   register('get_health', 'Read live health, hunger, saturation and oxygen.', empty, () => health(bot()), true);
   register('get_time', 'Read current in-game day and day ticks.', empty, () => gameTime(bot()), true);
+  register('inspect_cabin', 'Check a 5×5 cabin site at floor standing height, south exit and plank shortfall. Makes no edits.',
+    cabin, args => inspectCabin(controller.session, args.center, args.material), true);
+  register('list_waypoints', 'List up to 32 remembered locations in this world and dimension.', empty,
+    () => ({ waypoints: controller.memory.list(worldDimension(bot())) }), true);
+  register('save_waypoint', 'Record current standing block. Set replace only for intentional updates.',
+    named.extend({ kind: waypointKind.default('other'), replace: z.boolean().default(false) }),
+    args => ({ waypoint: controller.saveWaypoint(args.name, args.kind, args.replace) }), false, true);
+  register('delete_waypoint', 'Forget one named location in this dimension.', named,
+    ({ name }) => ({ deleted: controller.memory.forget(worldDimension(bot()), name) }), false, true);
+  enqueue('go_to_waypoint', 'Walk to a saved, loaded and safe standing block in this dimension.',
+    actions.go_to_waypoint, a => ({ action: 'go_to_waypoint', ...a }), 60);
 
   enqueue('move_to', 'Pathfind to an authorized coordinate; radius is in blocks.', actions.move_to, a => ({ action: 'move_to', ...a }), 45);
   enqueue('follow_player', 'Follow a visible player for a bounded duration.', actions.follow_player, a => ({ action: 'follow_player', ...a }), 0);
@@ -149,10 +169,11 @@ export function createMcp(controller: Controller) {
   enqueue('withdraw_items', 'Withdraw count matching items from the authorized single chest or barrel.',
     actions.withdraw_items, a => ({ action: 'withdraw_items', ...a }), 30, true);
 
-  register('start_task', 'Queue starter_tools (oak logs through stone pickaxe) or an ordered sequence of up to 12 actions.',
+  register('start_task', 'Queue starter_tools, build_cabin (5×5, center at feet, south exit, 55 planks), or up to 12 ordered actions.',
     startTask, args => ({
       task: controller.action(args.task, args.timeoutSeconds * 1000, async context => {
         if (args.task === 'starter_tools') return game.starter(args.oakLogs, args.radius, context);
+        if (args.task === 'build_cabin') return buildCabin(controller.session, game, args.center, args.material, context);
         const results: Data[] = [];
         for (const [index, command] of args.steps.entries()) {
           const update = withProgress(context, index + 1, command.action);

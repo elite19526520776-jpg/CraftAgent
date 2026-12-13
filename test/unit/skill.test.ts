@@ -17,7 +17,7 @@ describe('Agent Skills distribution', () => {
     expect(front.name).toBe('craftagent');
     expect(front.name).toMatch(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
     expect(front.description.length).toBeLessThanOrEqual(1024);
-    expect(front.compatibility.length).toBeLessThanOrEqual(500);
+    expect(front.metadata.compatibility.length).toBeLessThanOrEqual(500);
     expect(skill().split('\n').length).toBeLessThan(500);
     for (const reference of references) expect(skill()).toContain(`(references/${reference})`);
     expect(readdirSync(join(root, 'references')).sort()).toEqual(references);

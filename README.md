@@ -5,6 +5,7 @@
 CraftAgent connects an AI client to an authorized Minecraft Java Edition world. A portable Agent Skill guides the AI. A local MCP server runs the actual game actions through Mineflayer. CraftAgent uses the model already available in your client and requires no separate chat service or model API key.
 
 - Inspect live health, inventory, time, players, and loaded blocks.
+- Preview a site, build a 5×5 cabin, and return to saved waypoints. Mining selects tools locally.
 - Walk, follow, mine batches of blocks, craft, place permitted blocks, and use designated storage.
 - Run the oak-to-stone-pickaxe workflow in one task. Track progress and cancel from the client.
 - Let the local engine handle pathfinding, food selection, and basic retreat. Keep an emergency stop available.
@@ -18,11 +19,11 @@ Use Node.js 24 LTS or a recent Node.js 22 LTS with npm. Java 21+ is needed only 
 | Windows PowerShell | `npm run setup`, then `Copy-Item .env.example .env` |
 | macOS / Linux | `npm run setup`, then `cp .env.example .env` |
 
-For the prebuilt release, extract `craftagent-0.1.0.tgz` into a dedicated directory, enter the extracted `package/` directory, and run `npm ci --omit=dev`. This uses the included CLI lockfile. Use the extracted directory for the configuration below and start the server with `npm start`.
+For the prebuilt release, extract `craftagent-0.2.0.tgz` into a dedicated directory, enter the extracted `package/` directory, and run `npm ci --omit=dev`. This uses the included CLI lockfile. Use the extracted directory for the configuration below and start the server with `npm start`.
 
 1. Edit `.env`. Set `CRAFTAGENT_HOST`, `CRAFTAGENT_PORT`, `CRAFTAGENT_VERSION`, `CRAFTAGENT_USERNAME`, and explicitly set `CRAFTAGENT_ALLOW_CONNECT=1` for the approved server. Set `CRAFTAGENT_EDIT_AREAS` to operator-controlled coordinates. Omit edit grants for observation and movement only. For storage, set `CRAFTAGENT_CONTAINERS` to exact approved coordinates.
 2. For Microsoft authentication, keep `CRAFTAGENT_AUTH=microsoft`, use the account identifier in `CRAFTAGENT_USERNAME`, and run `npm run auth` from a local terminal. Complete the Microsoft device flow in your browser. The bot must own Minecraft Java and be allowed on the server. End an active session using the same account beforehand if your server disallows duplicate sessions.
-3. Install the Skill. Unzip `craftagent-skill-v0.1.0.zip` into `$HOME/.agents/skills` so Codex sees `$HOME/.agents/skills/craftagent/SKILL.md`. Or copy `skills/craftagent` there. To scope it to one project, use that project's `.agents/skills/` directory. The Skill supplies guidance. The separately built MCP process supplies game connectivity.
+3. Install the Skill. Unzip `craftagent-skill-v0.2.0.zip` into `$HOME/.agents/skills` so Codex sees `$HOME/.agents/skills/craftagent/SKILL.md`. Or copy `skills/craftagent` there. To scope it to one project, use that project's `.agents/skills/` directory. The Skill supplies guidance. The separately built MCP process supplies game connectivity.
 4. Merge [examples/codex.config.toml](examples/codex.config.toml) into `~/.codex/config.toml`. Set the two absolute paths. Use an absolute Node executable path if Codex cannot resolve `node`. Open a fresh local Codex session, confirm the MCP entry with `codex mcp list`, and select `$craftagent`. Use [the current Codex installation guide](https://learn.chatgpt.com/docs/build-skills) and [stdio configuration reference](https://learn.chatgpt.com/docs/extend/mcp?surface=cli).
 5. Ask Codex to enter your configured world. Verify `get_status` reports `connected`. The bot joins on an explicit request and does not reconnect by itself.
 
@@ -36,6 +37,17 @@ The one-command foreground launch is `npm start` after setup. From any directory
 - “Follow the player Alex for 30 seconds, then tell me where you stopped.”
 - “Put five oak planks into my designated chest at the coordinates I configured.”
 - “Emergency stop.”
+
+## Cabins and waypoints in v0.2.0
+
+[Download the MCP package and Skill together](https://github.com/elite19526520776-jpg/CraftAgent/releases/tag/v0.2.0). When upgrading, preserve your environment file and world ID, update the paths in your MCP configuration, and restart the client.
+
+- “Remember this spot as home. Once the cabin is built, walk back here.”
+- “Check the approved flat site centered at my feet. If I have enough oak planks, build a cabin.”
+
+Use `inspect_cabin` with the integer center at standing height. The site needs a flat 5×5 grass block, dirt, stone, cobblestone, brick, stone brick or supported plank floor, three clear layers and a walkable exit to the south (+Z). The entire volume must be editable. One `start_task` with `task: "build_cabin"` builds the walls and flat roof from 55 matching oak, spruce, birch or dark oak planks. Existing matching blocks count toward completion. The entrance stays open. No terrain clearing, door, lighting or furnishings are included.
+
+Save up to 32 named locations per world. Return requires a loaded, safe standing block in the same dimension and activity radius. Changing a label needs explicit replacement. See [building guidance](skills/craftagent/references/building.md).
 
 ## Local Vanilla server
 
@@ -71,10 +83,10 @@ The lockfile pins the runtime stack. The official [Mineflayer tested version lis
 ```text
 Agent Skill → local stdio MCP → controller → serialized Task Engine → Mineflayer
                                      ├─ Safety monitor
-                                     └─ per-world local progress and safe position
+                                     └─ per-world progress, safe position and waypoints
 ```
 
-Scans cover loaded chunks, and work is bounded around the spawn position for the current session. Pathfinder uses existing routes and does not dig or build its own bridge. Collection supports the built-in material allowlist and counts observed matching drops in inventory. Non-interruptible inventory transactions can cause a disconnect on cancellation. Game changes already committed remain in the world. Retreat uses recent safe positions and is best-effort. Auto-eating uses food already in the inventory while idle. Automated house blueprints, food gathering and a live dashboard are planned. See [architecture](ARCHITECTURE.md) and [roadmap](ROADMAP.md).
+Scans cover loaded chunks, and work is bounded around the spawn position for the current session. Pathfinder uses existing routes and does not dig or build its own bridge. Collection supports the built-in material allowlist and counts observed matching drops in inventory. Non-interruptible inventory transactions can cause a disconnect on cancellation. Game changes already committed remain in the world. Retreat uses recent safe positions and is best-effort. Auto-eating uses food already in the inventory while idle. Custom blueprints, food gathering and a live dashboard are planned. See [architecture](ARCHITECTURE.md) and [roadmap](ROADMAP.md).
 
 ## Testing and release
 
@@ -87,7 +99,7 @@ npm run build
 npm run release:local
 ```
 
-The unit suite covers policy, scheduling, game adapters and MCP without a Minecraft server. `npm run test:codex-mcp` requires the Codex CLI and tests local discovery. `npm run test:game` launches a fresh Mojang Vanilla server, checks the downloaded JAR against its pinned hash and runs through stdio. The fixture creates terrain, oak and stone without placing crafted items in the bot's inventory. Read the EULA before running.
+The unit suite covers policy, scheduling, game adapters and MCP without a Minecraft server. `npm run test:codex-mcp` requires the Codex CLI and tests local discovery. `npm run test:game` launches a fresh Mojang Vanilla server, checks the downloaded JAR against its pinned hash and runs through stdio. The bot makes tools from an empty inventory. After that check, the fixture supplies the additional planks needed for a separate cabin test. Read the EULA before running.
 
 ```powershell
 $env:CRAFTAGENT_TEST_ACCEPT_EULA = "1"

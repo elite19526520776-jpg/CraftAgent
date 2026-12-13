@@ -13,10 +13,15 @@ Successful calls provide structured `{ok:true,data:{…}}`. CraftAgent errors pr
 | `get_surroundings` | Empty | Position, vitals, time, ground, danger and up to six entities |
 | `get_health` | Empty | Health, hunger, saturation, oxygen |
 | `get_time` | Empty | Day, time of day in ticks, daylight flag |
+| `inspect_cabin` | `center` at feet height, `material?` (oak_planks by default, spruce_planks, birch_planks or dark_oak_planks) | Immediate site check with entrance, total, existing, needed, available and missing planks |
+| `save_waypoint` | `name` (1–32 letters, digits, hyphens or underscores), `kind?` (base, mine, resource, default other), `replace?` (default false) | Immediate saved location at the current standing block. 32 labels across dimensions per world |
+| `list_waypoints` | Empty | Immediate list for this dimension |
+| `delete_waypoint` | `name` | Immediate deleted entry for this dimension |
+| `go_to_waypoint` | `name` | Confirmed position at the saved location, 60s. Requires loaded safe terrain within range |
 | `move_to` | `position`, `radius?` (0–8, default 1) | Confirmed final position, 45s |
 | `follow_player` | `player`, `distance?` (2–8, default 3), `seconds?` (1–120, default 20) | Final position and target distance, duration + 10s |
 | `look_at` | `position` | Yaw and pitch, 8s |
-| `dig_block` | `position`, `expectedBlock` | Broken block and position, 30s |
+| `dig_block` | `position`, `expectedBlock` | Broken block, position and held item ID or null, 30s |
 | `place_block` | `item`, `reference`, `face` (top, bottom, north, south, west, east) | Placed block and actual position, 30s |
 | `equip_item` | `item`, `slot?` (hand, off-hand, head, torso, legs, feet) | Equipped slot, 10s |
 | `craft_item` | `item`, `count?` (1–64 output items, default 1), `craftingTable?` | Actual inventory gain, batches and total, 60s |
@@ -25,6 +30,7 @@ Successful calls provide structured `{ok:true,data:{…}}`. CraftAgent errors pr
 | `interact_block` | `position` | Authorized single chest or barrel summary, 25s |
 | `deposit_items`, `withdraw_items` | `position`, `item`, `count` (1–64) | Actual transferred count, 30s |
 | `start_task` | `task: "starter_tools"`, `oakLogs?` (3–8), `radius?`, `timeoutSeconds?` (15–300), or `task: "sequence"`, `steps`, `timeoutSeconds?` (5–300) | Preset or up to 12 base actions under one task ID. Each step is an object with `action` and that tool's parameters |
+| `start_task` (cabin) | `task: "build_cabin"`, same `center` and `material?` as inspection, `timeoutSeconds?` (15–300, default 180) | Verified total, newly placed count, material, center and entrance |
 | `get_task_status`, `cancel_task` | `taskId` | Task record including progress, structured error or result |
 | `emergency_stop` | Empty | Immediate control reset, cancellation, disconnect, latch |
 

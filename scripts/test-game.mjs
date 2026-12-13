@@ -129,7 +129,7 @@ try {
   await command('place feature minecraft:oak 11 -60 9', /Placed .*minecraft:oak/);
   await command('fill 17 -60 -2 17 -58 2 minecraft:stone', /Successfully filled/);
   await command('setblock 0 -60 4 minecraft:barrel', /Changed the block/);
-  client = new Client({ name: 'craftagent-game-test', version: '0.1.0' });
+  client = new Client({ name: 'craftagent-game-test', version: '0.2.0' });
   await client.connect(new StdioClientTransport({
     command: process.execPath, args: [resolve('dist/main.js')], cwd: work,
     env: {
@@ -142,12 +142,15 @@ try {
     }
   }));
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 26);
+  assert.equal(tools.length, 31);
   await complete('connect');
   assert.deepEqual((await call('get_inventory')).items, []);
   const snapshot = await call('get_surroundings');
   assert.equal(snapshot.position.dimension, 'overworld');
   assert.equal(snapshot.vitals.health, 20);
+  await sleep(500);
+  const home = await call('save_waypoint', { name: '基地', kind: 'base' });
+  assert.deepEqual(home.waypoint.position, xyz(0, -60, 0));
   const logs = await call('get_nearby_blocks', { name: 'oak_log', radius: 24 });
   assert.ok(logs.blocks.length >= 3, JSON.stringify(logs));
   const result = await complete('start_task', { task: 'starter_tools', radius: 32 });
@@ -161,11 +164,39 @@ try {
   assert.match(authoritative, /minecraft:stone_pickaxe/);
   assert.match(authoritative, /minecraft:wooden_pickaxe/);
   await command(`execute if block ${result.craftingTable.x} ${result.craftingTable.y} ${result.craftingTable.z} minecraft:crafting_table`, /Test passed/);
+  await command('setblock 14 -60 -5 minecraft:stone', /Changed the block/);
+  const dug = await complete('dig_block', { position: xyz(14, -60, -5), expectedBlock: 'stone' });
+  assert.equal(dug.tool, 'stone_pickaxe');
+  await complete('go_to_waypoint', { name: '基地' });
   await complete('move_to', { position: xyz(0, -60, 2), radius: 0 });
   await complete('deposit_items', { position: xyz(0, -60, 4), item: 'oak_planks', count: 1 });
   const contents = await complete('interact_block', { position: xyz(0, -60, 4) });
   assert.deepEqual(contents.items, [{ item: 'oak_planks', count: 1 }]);
   await complete('withdraw_items', { position: xyz(0, -60, 4), item: 'oak_planks', count: 1 });
+  const site = { center: xyz(-8, -60, -4) };
+  const preview = await call('inspect_cabin', site);
+  assert.equal(preview.needed, 55);
+  assert.ok(preview.missing > 0);
+  // Supply only the additional building materials after the empty-inventory progression check.
+  await command(`give ${botName} minecraft:oak_planks ${preview.missing}`, /Gave/);
+  await sleep(500);
+  const built = await complete('start_task', { task: 'build_cabin', ...site });
+  assert.equal(built.placed, 55);
+  assert.equal(built.total, 55);
+  assert.equal('available' in built, false);
+  assert.equal((await call('inspect_cabin', site)).needed, 0);
+  assert.equal((await complete('start_task', { task: 'build_cabin', ...site })).placed, 0);
+  // Compare all 75 cells (including air) to an independently constructed reference on the server.
+  await command('fill 23 -60 -8 27 -58 -4 minecraft:oak_planks', /Successfully filled/);
+  await command('fill 24 -60 -7 26 -59 -5 minecraft:air', /Successfully filled/);
+  await command('fill 25 -60 -4 25 -59 -4 minecraft:air', /Successfully filled/);
+  await command('execute if blocks -10 -60 -6 -6 -58 -2 23 -60 -8 all', /Test passed/);
+  assert.deepEqual((await call('list_waypoints')).waypoints, [home.waypoint]);
+  const returned = await complete('go_to_waypoint', { name: '基地' });
+  assert.equal(Math.floor(returned.x), 0);
+  assert.equal(Math.floor(returned.z), 0);
+  await call('delete_waypoint', { name: '基地' });
+  assert.deepEqual((await call('list_waypoints')).waypoints, []);
   guide = mineflayer.createBot({
     host: '127.0.0.1', port, version, auth: 'offline', username: 'FixtureGuide',
     hideErrors: true, logErrors: false, respawn: false, viewDistance: 'tiny'
@@ -182,7 +213,7 @@ try {
   assert.equal(stop.halted, true);
   assert.equal(stop.connection, 'disconnected');
   await serverLog(new RegExp(`${botName} left the game`));
-  console.log(`PASS Minecraft Java ${version} vanilla survival. The official server confirmed both pickaxes and the crafting table.`);
+  console.log(`PASS Minecraft Java ${version} vanilla survival. Server confirmed both pickaxes, the table and all 75 cabin cells.`);
 } catch (error) {
   if (client && log.includes(botName + ' joined')) {
     const actual = await command(`data get entity ${botName} Inventory`, /(?:has the following entity data|No entity was found)[^\r\n]*/, 2000).catch(() => '');
