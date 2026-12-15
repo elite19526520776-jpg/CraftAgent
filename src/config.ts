@@ -18,7 +18,8 @@ const dimension = z.enum(['overworld', 'the_nether', 'the_end']);
 const point = positionSchema.extend({ dimension });
 export const plotSchema = z.strictObject({
   origin: positionSchema, width: z.int().min(1).max(5).default(1), length: z.int().min(1).max(5).default(1),
-  crop: z.enum(['carrots', 'potatoes', 'beetroots', 'wheat']), till: z.boolean().default(false)
+  crop: z.enum(['carrots', 'potatoes', 'beetroots', 'wheat']), till: z.boolean().default(false),
+  water: positionSchema.optional(), reserve: z.int().min(0).max(64).default(0)
 });
 export type Plot = z.infer<typeof plotSchema>;
 export const penName = z.string().regex(/^[\p{L}\p{N}_-]{1,32}$/u);

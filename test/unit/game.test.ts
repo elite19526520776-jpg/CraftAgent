@@ -10,6 +10,9 @@ import { loadConfig, plotSchema } from '../../src/config.js';
 import { breed, inspectFarm, livestock, tendFarm } from '../../src/farm.js';
 import { harvestTool, type Block } from '../../src/actions.js';
 import { buildCabin, cabinPlan, inspectCabin } from '../../src/cabin.js';
+import { blueprint, buildBlueprint, inspectBlueprint } from '../../src/blueprint.js';
+import { mineCave, surveyCave } from '../../src/cave.js';
+import { classify, restock, sortInventory, supplies } from '../../src/supplies.js';
 import { Fault } from '../../src/fault.js';
 import { covered, shelterQuality, night, ripe, seekShelter, upgrade } from '../../src/survival.js';
 import { Controller } from '../../src/controller.js';
@@ -76,6 +79,155 @@ function gameFixture() {
   });
   return { bot, fake, controller, events, patches, stack, items };
 }
+
+describe('farm utilities and plans', () => {
+  it('checks dry soil, reserved stock, water cell coverage, containment and edit grants', async () => {
+    const { controller, items, stack, patches } = gameFixture();
+    const { session } = controller;
+    await session.start(ctx().signal);
+    const water = origin.offset(0, -1, -2);
+    const plot = plotSchema.parse({ origin, water, crop: 'wheat', reserve: 2 });
+    patches.set(water.toString(), 'air');
+    patches.set(origin.offset(0, -1, 0).toString(), 'farmland');
+    items.push(stack('wheat_seeds', 2));
+    expect(inspectFarm(session, plot)).toMatchObject({ water: 'empty', needsBucket: true, missing: 1, reserve: 2 });
+    await expect(tendFarm(session, controller.actions, plot, ctx())).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    patches.set(water.offset(1, 0, 0).toString(), 'air');
+    expect(() => inspectFarm(session, plot)).toThrowError(expect.objectContaining({ code: 'SITE_BLOCKED' }));
+    expect(() => inspectFarm(session, { ...plot, water: origin.offset(0, -1, -5) })).toThrowError(
+      expect.objectContaining({ code: 'INVALID_ARGUMENT' }));
+    controller.config.areas[0]!.min.z = -1;
+    expect(() => inspectFarm(session, plot)).toThrowError(expect.objectContaining({ code: 'NOT_AUTHORIZED' }));
+  });
+
+  it('reserves the middle water pit in a 5×5 extension and refuses an all-water plot', async () => {
+    const { controller, patches } = gameFixture();
+    await controller.session.start(ctx().signal);
+    const water = origin.offset(0, -1, 0);
+    patches.clear();
+    patches.set(water.toString(), 'air');
+    for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) {
+      if (x || z) patches.set(origin.offset(x, -1, z).toString(), 'dirt');
+    }
+    const plot = plotSchema.parse({ origin: origin.offset(-2, 0, -2), width: 5, length: 5, crop: 'wheat', water, till: true });
+    expect(inspectFarm(controller.session, plot)).toMatchObject({ water: 'empty', untilled: 24, missing: 24 });
+    expect(() => inspectFarm(controller.session, { ...plot, origin, width: 1, length: 1 })).toThrowError(
+      expect.objectContaining({ code: 'INVALID_ARGUMENT' }));
+  });
+
+  it('checks every inventory route before moving items and keeps seed and stock reserves', async () => {
+    const { controller, items, stack } = gameFixture();
+    await controller.session.start(ctx().signal);
+    controller.config.containers.push({ ...origin, dimension: 'overworld' });
+    controller.config.farm = { dimension: 'overworld', ...plotSchema.parse({ origin, crop: 'wheat', reserve: 3 }) };
+    controller.memory.setPlan('overworld', [{ item: 'oak_log', count: 4 }]);
+    items.push(stack('wheat_seeds', 8), stack('oak_log', 7), stack('iron_pickaxe', 1));
+    const transfer = vi.spyOn(controller.actions, 'container').mockImplementation(async (p, _ctx, action) => ({
+      position: p, direction: 'deposit', item: action!.item, moved: action!.count
+    }));
+    const crops = { category: 'crops', position: origin, keep: 1 } as const;
+    const wood = { category: 'wood', position: origin, keep: 0 } as const;
+    await expect(sortInventory(controller, { routes: [crops, { ...wood, position: oak }] }, ctx()))
+      .rejects.toMatchObject({ code: 'NOT_AUTHORIZED' });
+    expect(transfer).not.toHaveBeenCalled();
+    const result = await sortInventory(controller, { routes: [crops, wood] }, ctx());
+    expect(result.moved.map(m => m.count)).toEqual([5, 3]);
+    expect(classify('iron_pickaxe')).toBeUndefined();
+    expect(classify('coal')).toBe('minerals');
+    expect(classify('granite')).toBe('stone');
+  });
+
+  it('collects the current shortage once, skips a satisfied plan and honors cancellation', async () => {
+    const { controller, items, stack } = gameFixture();
+    await controller.session.start(ctx().signal);
+    controller.memory.setPlan('overworld', [{ item: 'cobblestone', count: 5 }]);
+    const stones = stack('cobblestone', 3);
+    items.push(stones);
+    expect(supplies(controller).goals[0]!.missing).toBe(2);
+    const collect = vi.spyOn(controller.actions, 'collect').mockImplementation(async (block, count) => {
+      stones.count += count;
+      return { item: 'cobblestone', block, mined: count, collected: count, requested: count };
+    });
+    await restock(controller, 5, ctx());
+    expect((await restock(controller, 5, ctx())).satisfied).toBe(true);
+    expect(collect).toHaveBeenCalledExactlyOnceWith('stone', 2, 5, expect.anything());
+    const signal = AbortSignal.abort(new Fault('CANCELLED'));
+    await expect(restock(controller, 5, { ...ctx(), signal })).rejects.toMatchObject({ code: 'CANCELLED' });
+  });
+});
+
+describe('construction and cave boundaries', () => {
+  const layout = blueprint.parse({ center: origin, material: 'oak_planks', rows: ['20000', '00000', '00000', '00000', '00000'] });
+  it('refuses a blocked or undersupplied design and checks permission before placing', async () => {
+    const { controller, fake, patches } = gameFixture();
+    const { session, actions } = controller;
+    await session.start(ctx().signal);
+    expect(inspectBlueprint(session, layout)).toMatchObject({ needed: 2, missing: 2 });
+    await expect(buildBlueprint(session, actions, layout, ctx())).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    patches.set(origin.offset(-2, 0, -2).toString(), 'chest');
+    expect(() => inspectBlueprint(session, layout)).toThrowError(expect.objectContaining({ code: 'SITE_BLOCKED' }));
+    controller.config.areas.length = 0;
+    expect(() => inspectBlueprint(session, layout)).toThrowError(expect.objectContaining({ code: 'NOT_AUTHORIZED' }));
+    expect(fake.pathfinder.goto).not.toHaveBeenCalled();
+  });
+
+  it('only allows the pen opening on a complete shared divider and stops before edits on cancellation', async () => {
+    const { controller, patches, fake } = gameFixture();
+    const { session, actions } = controller;
+    await session.start(ctx().signal);
+    patches.clear();
+    expect(() => inspectBlueprint(session, { ...layout, joinNorth: true })).toThrow();
+    const pen = { ...layout, rows: ['22022','20002','20002','20002','22222'], joinNorth: true };
+    expect(() => inspectBlueprint(session, pen)).toThrow();
+    for (let x = -2; x <= 2; x++) for (const y of [0, 1]) patches.set(origin.offset(x, y, -2).toString(), 'oak_planks');
+    expect(inspectBlueprint(session, pen)).toMatchObject({ existing: 8, needed: 22, cuts: [{ y: 65 }, { y: 64 }] });
+    const signal = AbortSignal.abort(new Fault('CANCELLED'));
+    await expect(buildBlueprint(session, actions, pen, { ...ctx(), signal })).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(fake.dig).not.toHaveBeenCalled();
+  });
+
+  it('releases forward motion when a wall pickup is interrupted', async () => {
+    const { controller, fake, patches } = gameFixture();
+    await controller.session.start(ctx().signal);
+    const source = origin.offset(1, 0, 0);
+    patches.set(source.offset(0, 1, 0).toString(), 'stone');
+    fake.entity.position = origin.offset(0.5, 0, 0.5);
+    const cancel = new AbortController();
+    const setControlState = vi.fn((_name: string, active: boolean) => {
+      if (active) cancel.abort(new Fault('CANCELLED'));
+    });
+    Object.assign(fake, { look: async () => {}, setControlState });
+    const context = { ...ctx(), signal: cancel.signal };
+    await expect(controller.actions.collectWallDrop(data.itemsByName.coal!.id, source, new Set(), 0, context))
+      .rejects.toThrow();
+    expect(setControlState.mock.calls).toEqual([['forward', true], ['forward', false]]);
+  });
+
+  it('requires rock cover, a safe exposed wall and a grant, and rejects a changed site on arrival', async () => {
+    const { controller, fake, patches } = gameFixture();
+    const { session, actions } = controller;
+    await session.start(ctx().signal);
+    const args = { block: 'coal_ore', radius: 4, count: 1 } as const;
+    patches.set(oak.toString(), 'coal_ore');
+    expect(surveyCave(session, args).candidates).toEqual([]);
+    patches.set(origin.offset(1, 2, 0).toString(), 'stone');
+    expect(surveyCave(session, args).candidates).toHaveLength(1);
+    const hazard = oak.offset(1, 0, 0).toString();
+    patches.set(hazard, 'lava');
+    expect(surveyCave(session, args).candidates).toEqual([]);
+    patches.delete(hazard);
+    vi.spyOn(actions, 'move').mockImplementation(async () => {
+      patches.set(hazard, 'water');
+      fake.entity.position = origin.offset(1, 0, 0);
+      return { x: 1, y: 64, z: 0, dimension: 'overworld', reached: true };
+    });
+    await expect(mineCave(session, actions, args, ctx())).rejects.toMatchObject({ code: 'SITE_BLOCKED' });
+    expect(fake.dig).not.toHaveBeenCalled();
+    patches.delete(hazard);
+    controller.config.areas.length = 0;
+    expect(surveyCave(session, args).candidates).toEqual([]);
+  });
+});
 
 describe('bounded farming and husbandry', () => {
   const plot = plotSchema.parse({ origin, crop: 'wheat', width: 2 });

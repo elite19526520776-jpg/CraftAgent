@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0
+
+- 新增农田灌溉、种子储备、扩种与牧场扩建、单材料高度图蓝图、洞内勘察采矿、物资目标和分类入库。配套 Skill 可使用 47 个 MCP 工具。
+- Use an authorized, contained water cell and a water bucket to irrigate a field. Expand by setting the new rectangle and enabling tilling. Preserve a configurable planting reserve.
+- Preview and build 5×5 single-material height maps. The optional pen extension closes its new perimeter before opening a matching plank divider.
+- Survey connected loaded ground under rock cover. Mine small batches of exposed coal, iron or stone with a suitable tool. The job can end inside a tunnel.
+- Save bounded material targets per world and dimension. Run procurement explicitly and sort surplus into approved single chests and barrels.
+- Verified on local Vanilla Java 1.21.4 and 1.21.11 survival servers. See the [test report](https://github.com/elite19526520776-jpg/CraftAgent/blob/v0.5.0/VERIFICATION.md) and [中文安装与升级](https://github.com/elite19526520776-jpg/CraftAgent/blob/v0.5.0/README.zh-CN.md).
+- Keep your private environment file and world ID. Extract the MCP package, run `npm ci --omit=dev` inside `package/`, replace the Skill directory, update any changed paths and restart your client.
+
 ## 0.4.0
 
 - 新增自动巡田、收获后补种和畜栏养殖。木屋支持有限挖填整地，夜间避险会比较照明、木门和附近威胁，并定时复查。

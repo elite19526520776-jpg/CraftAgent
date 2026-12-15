@@ -41,6 +41,13 @@ Terrain leveling checks the full edit budget and supply before construction. It 
 
 The optional loopback HTTP server in `src/dashboard.ts` exposes static files from `dashboard/` and a bounded read-only snapshot. The browser polls once per second. It receives no task inputs, raw results, labels, server address, account, chat or command channel. Stdio remains the sole MCP transport.
 
+## Supply and expansion workflows
+
+- `src/farm.ts` excludes a designated irrigation cell and checks its reach across the field. An empty pit requires a sealed base and sides. The worker confirms its aim and checks the source state after using the bucket. The configured plot reserve also limits automatic consumption.
+- `src/blueprint.ts` validates one 5×5 height map, plans supported columns from far to near, rechecks occupancy and verifies the result. A separate explicit north join requires a matching plank perimeter and defers cuts until it is complete.
+- `src/cave.ts` visits up to 256 connected standing cells in loaded terrain and returns up to 12 nearby candidates. Each extraction checks the wall again at execution. Search and pathfinding are different checks. A candidate may be unreachable.
+- `src/supplies.ts` reads bounded per-dimension inventory goals from world memory. The worker computes current deficits at execution. Inventory routing preflights all grants, keeps reserves and verifies each container transfer. The plan stores desired quantities only. It cannot schedule work at startup.
+
 ## Error and verification boundaries
 
 The MCP server reports its own domain errors by code and lets the SDK handle protocol validation. Unknown game errors map to fixed messages. Logs, chat, signs, command text, account identifiers and tokens are excluded from MCP game summaries. Viewing local terrain and inventory is based on server-fed client state. The integration harness separately checks the stock Minecraft server's inventory and world for the release task chain.

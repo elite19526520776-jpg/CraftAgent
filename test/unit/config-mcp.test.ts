@@ -44,21 +44,32 @@ describe('operator setup and data boundaries', () => {
     expect(JSON.stringify(errorResult(new Error('account-secret-marker')))).not.toContain('account-secret-marker');
   });
 
-  it('advertises 39 tools, rejects invalid actions, and returns structured disconnected and authorization errors', async () => {
+  it('advertises 47 tools, rejects invalid actions, and returns structured disconnected and authorization errors', async () => {
     const config = loadConfig({
       CRAFTAGENT_USERNAME: 'secret-account-marker',
       CRAFTAGENT_DATA_DIR: mkdtempSync(join(tmpdir(), 'craftagent-mcp-'))
     });
     const controller = new Controller(config);
     const server = createMcp(controller);
-    const client = new Client({ name: 'test', version: '0.4.0' });
+    const client = new Client({ name: 'test', version: '0.5.0' });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);
     await client.connect(clientTransport);
     const call = (name: string, args: Record<string, unknown> = {}) => client.callTool({ name, arguments: args });
     try {
-      expect((await client.listTools()).tools).toHaveLength(39);
+      expect((await client.listTools()).tools).toHaveLength(47);
       const origin = { x: 1, y: 65, z: 0 };
+      const goal = { item: 'oak_log', count: 40 };
+      for (const [name, args] of [
+        ['set_supply_plan', { goals: [goal, goal] }],
+        ['set_supply_plan', { goals: [goal, { item: 'sand', count: 64 }, { item: 'dirt', count: 64 }] }],
+        ['set_supply_plan', { goals: [{ item: 'chest', count: 1 }] }],
+        ['farm_plot', { origin, crop: 'wheat', reserve: -1 }],
+        ['mine_cave', { block: 'coal_ore', count: 9 }],
+        ['survey_cave', { block: 'diamond_block' }],
+        ['sort_inventory', { routes: [{ category: 'all', position: origin }] }],
+        ['inspect_blueprint', { center: origin, material: 'oak_planks', rows: ['22222'] }]
+      ] as const) expect(await call(name, args)).toMatchObject({ isError: true });
       expect(await call('farm_plot', { origin, crop: 'wheat', width: 6 })).toMatchObject({ isError: true });
       expect(await call('breed_animals', { pen: 'dairy', radius: 20 })).toMatchObject({ isError: true });
       expect(await call('inspect_pen', { pen: 'dairy' })).toMatchObject({

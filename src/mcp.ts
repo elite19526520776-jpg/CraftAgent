@@ -2,6 +2,9 @@ import { McpServer, type CallToolResult } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { itemName, penName, playerName, plotSchema, positionSchema } from './config.js';
 import { inspectFarm, livestock, tendFarm } from './farm.js';
+import { blueprint, buildBlueprint, inspectBlueprint } from './blueprint.js';
+import { cave, mineCave, surveyCave } from './cave.js';
+import { restock, sorting, sortInventory, supplies, supplyPlan } from './supplies.js';
 import type { Controller } from './controller.js';
 import { buildCabin, cabinMaterial, inspectCabin } from './cabin.js';
 import { waypointKind, waypointName } from './memory.js';
@@ -28,6 +31,10 @@ const scan = z.strictObject({
 const actions = {
   move_to: target.extend({ radius: z.number().int().min(0).max(8).default(1) }),
   go_to_waypoint: named,
+  build_blueprint: blueprint,
+  mine_cave: cave.extend({ count: z.int().min(1).max(8).default(1) }),
+  sort_inventory: sorting,
+  run_supply_plan: z.strictObject({ radius }),
   farm_plot: plotSchema,
   breed_animals: pen,
   collect_food: z.strictObject({ count: z.number().int().min(1).max(32).default(1), radius, replant: z.boolean().default(true) }),
@@ -53,6 +60,10 @@ const actions = {
 const step = z.discriminatedUnion('action', [
   actions.move_to.extend({ action: z.literal('move_to') }),
   actions.go_to_waypoint.extend({ action: z.literal('go_to_waypoint') }),
+  actions.build_blueprint.extend({ action: z.literal('build_blueprint') }),
+  actions.mine_cave.extend({ action: z.literal('mine_cave') }),
+  actions.sort_inventory.extend({ action: z.literal('sort_inventory') }),
+  actions.run_supply_plan.extend({ action: z.literal('run_supply_plan') }),
   actions.farm_plot.extend({ action: z.literal('farm_plot') }),
   actions.breed_animals.extend({ action: z.literal('breed_animals') }),
   actions.collect_food.extend({ action: z.literal('collect_food') }),
@@ -89,7 +100,7 @@ function withProgress(context: ActionContext, index: number, action: string): Ac
 }
 
 export function createMcp(controller: Controller) {
-  const server = new McpServer({ name: 'craftagent', version: '0.4.0' }, {
+  const server = new McpServer({ name: 'craftagent', version: '0.5.0' }, {
     instructions: 'Operate only the locally authorized Minecraft world. Actions return a task ID. Poll get_task_status every 2–5 seconds. After failure, inspect actual game state before retrying.',
     maxToolInputElements: 160
   });
@@ -115,6 +126,10 @@ export function createMcp(controller: Controller) {
     switch (command.action) {
       case 'move_to': return game.move(command.position, command.radius, context);
       case 'go_to_waypoint': return controller.goToWaypoint(command.name, context);
+      case 'build_blueprint': return buildBlueprint(controller.session, game, command, context);
+      case 'mine_cave': return mineCave(controller.session, game, command, context);
+      case 'sort_inventory': return sortInventory(controller, command, context);
+      case 'run_supply_plan': return restock(controller, command.radius, context);
       case 'farm_plot': return tendFarm(controller.session, game, command, context);
       case 'breed_animals': return controller.breedPen(command.pen, context);
       case 'collect_food': return game.collectFood(command.count, command.radius, context, command.replant);
@@ -163,11 +178,31 @@ export function createMcp(controller: Controller) {
   register('get_time', 'Read current in-game day and day ticks.', empty, () => gameTime(bot()), true);
   register('inspect_cabin', 'Check a 5×5 cabin site at floor standing height, south exit and plank shortfall. Makes no edits.',
     cabin, args => inspectCabin(controller.session, args.center, args.material, args), true);
-  register('inspect_farm', 'Check a plot at crop height extending east and south, seeds and hoe. No edits.',
+  register('inspect_blueprint', 'Preview a 5x5 height map centered at feet. Rows run north to south. Check cuts before joining a pen.',
+    blueprint, a => inspectBlueprint(controller.session, a), true);
+  enqueue('build_blueprint', 'Build inspected height map. joinNorth opens a matching two-block plank divider after enclosure.',
+    actions.build_blueprint, a => ({ action: 'build_blueprint', ...a }), 240, true);
+  register('survey_cave', 'Scan loaded walkable terrain for exposed editable walls under rock cover.',
+    cave, a => surveyCave(controller.session, a), true);
+  enqueue('mine_cave', 'Approach and mine reachable covered wall blocks. Stops after at most count blocks. Does not return home.',
+    actions.mine_cave, a => ({ action: 'mine_cave', ...a }), 180, true);
+  enqueue('sort_inventory', 'Deposit selected material categories in approved containers while keeping reserves per item.',
+    actions.sort_inventory, a => ({ action: 'sort_inventory', ...a }), 180, true);
+  register('get_supply_plan', 'Read saved inventory goals and live shortages for this dimension.',
+    empty, () => supplies(controller), true);
+  register('set_supply_plan', 'Replace the inventory targets for this world and dimension. An empty list clears them. Does not start work.',
+    z.strictObject({ goals: supplyPlan }), a => {
+      if (controller.tasks.busy) throw new Fault('BUSY');
+      controller.memory.setPlan(worldDimension(bot()), a.goals);
+      return supplies(controller);
+    }, false, true);
+  enqueue('run_supply_plan', 'Gather only current deficits from authorized areas for the saved material targets.',
+    actions.run_supply_plan, a => ({ action: 'run_supply_plan', ...a }), 300, true);
+  register('inspect_farm', 'Check plants, dry farmland, optional water cell, seed reserves and hoe. No edits.',
     plotSchema, args => inspectFarm(controller.session, args), true);
   register('inspect_pen', 'Count visible adults and young and check feed for a locally authorized pen.',
     pen, args => livestock(controller.session, controller.pen(args.pen)).summary, true);
-  enqueue('farm_plot', 'Plant, harvest and replant one plot. Set till to hoe bare grass or dirt.',
+  enqueue('farm_plot', 'Tend one plot. Optional water fills a prepared sealed hole with a bucket. Set till to hoe bare grass or dirt.',
     actions.farm_plot, a => ({ action: 'farm_plot', ...a }), 240, true);
   enqueue('breed_animals', 'Feed one adult pair in an authorized pen and wait for a new young animal.',
     actions.breed_animals, a => ({ action: 'breed_animals', ...a }), 60, true);

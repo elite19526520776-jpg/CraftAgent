@@ -9,7 +9,7 @@ Successful calls provide structured `{ok:true,data:{…}}`. CraftAgent errors pr
 | `get_status` | Empty | Connection phase, active ID, pending count, halt, safety and memory summary |
 | `get_position` | Empty | Live XYZ and dimension |
 | `get_inventory` | Empty | Inventory totals by item ID and equipped armor |
-| `inspect_farm`, `farm_plot` | `origin` at plant height, `crop` (wheat, carrots, potatoes, beetroots), `width?`, `length?` (1–5, default 1), `till?` (default false) | Immediate maturity, soil and supply counts or 240s queued work with tilled, planted, harvested, replanted, skipped and inventoryChange |
+| `inspect_farm`, `farm_plot` | `origin` at plant height, `crop` (wheat, carrots, potatoes, beetroots), `width?`, `length?` (1–5, default 1), `till?` (default false), `water?` (prepared cell at soil height), `reserve?` (0–64, default 0) | Immediate maturity, dry soil, water status, seed shortfall and supply counts or 240s queued work with tilled, planted, harvested, replanted, skipped and inventoryChange |
 | `inspect_pen`, `breed_animals` | `pen` (locally configured name) | Immediate counts, capacity and feed or 60s queued work with fed and newbornObserved |
 | `collect_food` | `count?` (1–32, default 1), `radius?` (4–48, default 24), `replant?` (default true) | Mature plants harvested, replanted and net edible gains by item, 120s |
 | `equip_armor` | Empty | Changed slots and verified armor, 15s |
@@ -19,6 +19,11 @@ Successful calls provide structured `{ok:true,data:{…}}`. CraftAgent errors pr
 | `get_surroundings` | Empty | Position, vitals, time, ground, danger and up to six entities |
 | `get_health` | Empty | Health, hunger, saturation, oxygen |
 | `get_time` | Empty | Day, time of day in ticks, daylight flag |
+| `inspect_blueprint`, `build_blueprint` | `center`, `material` (one cabin plank type, bricks or cobblestone), `rows` (five strings of five digits 0–3), `joinNorth?` (default false) | Immediate cost and cut preview or 240s task reporting placed, removed and verified blocks |
+| `survey_cave`, `mine_cave` | `block` (coal_ore, iron_ore, deepslate_coal_ore, deepslate_iron_ore or stone), `radius?` (3–16, default 10), mining only `count?` (1–8, default 1) | Immediate explored and covered counts plus ≤12 targets or 180s mining task reporting start, mined blocks and collected drops |
+| `set_supply_plan` | `goals` array of {item,count}, up to 6 distinct items, 1–64 each, ≤128 total | Immediately replaces this dimension's list while idle. [] clears it |
+| `get_supply_plan`, `run_supply_plan` | Empty for read. Run accepts `radius?` (4–48, default 24) | Immediate goal, have and missing counts or a single 300s procurement pass |
+| `sort_inventory` | `routes` array of 1–4 {category,position,keep?} objects. Categories wood, stone, minerals, crops, each at most once. Keep 0–64 per item | 180s task reporting moves and transferred total, ≤12 transfers, ≤64 per item and ≤256 overall |
 | `inspect_cabin` | `center` at feet height, `material?` (oak_planks by default, spruce_planks, birch_planks or dark_oak_planks), `furnish?`, `fillGaps?` and `levelTerrain?` (all default false) | Immediate site check with entrance, needed and missing planks, gaps, cuts, door, torch and missingFixtures |
 | `save_waypoint` | `name` (1–32 letters, digits, hyphens or underscores), `kind?` (base, mine, resource, default other), `replace?` (default false) | Immediate saved location at the current standing block. 32 labels across dimensions per world |
 | `list_waypoints` | Empty | Immediate list for this dimension |

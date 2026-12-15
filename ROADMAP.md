@@ -21,12 +21,19 @@ Core authorized Java play with live observations, deterministic harvesting and c
 - Tend bounded plots, replant after harvesting and breed approved animal pairs.
 - Grade uneven cabin sites and rank night shelters by light, access and risk.
 
+## v0.5.0
+
+- Irrigate prepared fields, maintain planting reserves, and extend plots and pens.
+- Add height-map blueprints, bounded cave surveys and wall mining.
+- Save supply targets, gather current deficits and sort materials into authorized storage.
+
 ## Next minor release
 
-- Check irrigation and seed reserves, improve approach routes on terraces and test more livestock species.
+- Improve approach routes on terraces and add safe exit previews for enclosed layouts.
+- Validate longer cave routes, return trips and additional ore types.
 - Broaden validation on authorized online servers.
 - Expand single-chest and barrel acceptance coverage before adding larger storage types.
 
 ## Later
 
-Cave exploration, blueprints, multiple bots, longer-term world memory, Minecraft progression including the Ender Dragon, and individually validated Agent client adapters.
+Multi-material construction, multiple bots, longer-term world memory, Minecraft progression including the Ender Dragon, and individually validated Agent client adapters.

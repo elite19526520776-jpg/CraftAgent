@@ -10,7 +10,7 @@ await mkdir(base, { recursive: true });
 const fixture = await mkdtemp(join(base, 'codex-'));
 const skills = join(fixture, '.agents', 'skills');
 await mkdir(skills, { recursive: true });
-new AdmZip(resolve('release/craftagent-skill-v0.4.0.zip')).extractAllTo(skills, false);
+new AdmZip(resolve('release/craftagent-skill-v0.5.0.zip')).extractAllTo(skills, false);
 const envFile = join(fixture, 'craftagent.env');
 await writeFile(envFile, 'CRAFTAGENT_ALLOW_CONNECT=0\n');
 const quote = JSON.stringify;
@@ -55,7 +55,7 @@ function request(method, params) {
   });
 }
 try {
-  await request('initialize', { clientInfo: { name: 'craftagent_test', version: '0.4.0' } });
+  await request('initialize', { clientInfo: { name: 'craftagent_test', version: '0.5.0' } });
   child.stdin.write(JSON.stringify({ method: 'initialized' }) + '\n');
   const skillList = await request('skills/list', { cwds: [fixture], forceReload: true });
   const skill = skillList.data.flatMap(entry => entry.skills).find(entry => entry.name === 'craftagent');
@@ -63,11 +63,12 @@ try {
   const response = await request('mcpServerStatus/list', { serverName: 'craftagent', detail: 'toolsAndAuthOnly' });
   const server = response.data.find(entry => entry.name === 'craftagent');
   assert.ok(server, 'Codex recognizes the stdio server.');
-  assert.equal(Object.keys(server.tools).length, 39);
+  assert.equal(Object.keys(server.tools).length, 47);
   for (const name of ['get_status', 'start_task', 'emergency_stop', 'inspect_cabin', 'save_waypoint',
     'go_to_waypoint', 'list_waypoints', 'delete_waypoint', 'collect_food', 'seek_shelter',
-    'equip_armor', 'cross_cabin', 'inspect_pen', 'breed_animals', 'inspect_farm', 'farm_plot']) assert.ok(server.tools[name]);
-  console.log('PASS Codex app-server discovered the installed Skill and all 39 CraftAgent MCP tools.');
+    'equip_armor', 'cross_cabin', 'survey_cave', 'mine_cave', 'inspect_blueprint', 'build_blueprint',
+    'set_supply_plan', 'get_supply_plan', 'run_supply_plan', 'sort_inventory', 'inspect_pen', 'breed_animals', 'inspect_farm', 'farm_plot']) assert.ok(server.tools[name]);
+  console.log('PASS Codex app-server discovered the installed Skill and all 47 CraftAgent MCP tools.');
 } finally {
   child.stdin.end();
   lines.close();

@@ -5,7 +5,7 @@ import { WorldMemory, type Waypoint } from './memory.js';
 import { assessDanger, groundIsSafe, retreatTarget } from './safety.js';
 import { GameSession, point, vector, worldDimension } from './session.js';
 import { night, shelterQuality, seekShelter, slots, upgrade } from './survival.js';
-import { breed, inspectFarm, livestock, tendFarm } from './farm.js';
+import { breed, inspectFarm, livestock, reserveFor, tendFarm } from './farm.js';
 import { TaskEngine, type ActionContext, type Runner } from './task-engine.js';
 import type { Bot, BotOptions } from 'mineflayer';
 
@@ -168,14 +168,14 @@ export class Controller {
     const plot = this.config.farm;
     if (plot && plot.dimension === worldDimension(bot) && nearby(plot.origin) && tryJob('farm', 240_000, () => {
       const report = inspectFarm(this.session, plot);
-      return Boolean(report.ripe || report.empty || report.untilled);
+      return Boolean(report.ripe || report.empty || report.untilled || report.water === 'empty');
     }, ctx => tendFarm(this.session, this.actions, plot, ctx))) return;
     for (const pen of this.config.pens) {
       if (!pen.auto || pen.dimension !== worldDimension(bot) || !nearby(pen.center) ||
         (this.cooldown.get(pen.name) ?? 0) > now) continue;
       if (tryJob('breed_' + pen.name, 60_000, () => {
-        const { adults, young, stock, limit } = livestock(this.session, pen).summary;
-        return stock >= 2 && adults >= 2 && adults + young < limit;
+        const { adults, young, available, limit } = livestock(this.session, pen).summary;
+        return available >= 2 && adults >= 2 && adults + young < limit;
       }, ctx => this.breedPen(pen.name, ctx))) return;
     }
   }
@@ -225,7 +225,7 @@ export class Controller {
     const dark = this.config.autoShelter && night(bot);
     if (!dark) this.nextShelter = this.shelterFailures = 0;
     if (this.config.autoEat && this.eatingFailures < 3 && now >= this.nextEat &&
-      bot.food <= 15 && chooseFood(bot)) {
+      bot.food <= 15 && chooseFood(bot, undefined, name => reserveFor(this.session, name))) {
       this.nextEat = now + 10_000;
       const eating = this.schedule('auto_eat', 7000, async context => {
         try {
@@ -269,7 +269,7 @@ export class Controller {
       });
       this.automatic.set('armor', task.id);
     } else if (this.config.autoFood && worldDimension(bot) === 'overworld' && !night(bot) &&
-      bot.food <= 15 && !chooseFood(bot) &&
+      bot.food <= 15 && !chooseFood(bot, undefined, name => reserveFor(this.session, name)) &&
       now >= this.nextFood && this.foodFailures < 3) {
       this.nextFood = now + 60_000;
       const task = this.schedule('auto_food', 60_000, async ctx => {

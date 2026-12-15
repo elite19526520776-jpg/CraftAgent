@@ -45,18 +45,59 @@ function cells(plot: Plot) {
     const row = Math.floor(index / plot.width);
     const x = row % 2 ? plot.width - 1 - index % plot.width : index % plot.width;
     return vector(plot.origin).offset(x, 0, row);
-  });
+  }).filter(p => !plot.water || !p.offset(0, -1, 0).equals(vector(plot.water)));
+}
+
+export function reserveFor(session: GameSession, item: string) {
+  const plot = session.config.farm;
+  return plot && worldDimension(session.current()) === plot.dimension && produce[plot.crop].seed === item ? plot.reserve : 0;
+}
+
+export function waterSite(session: GameSession, plot: Plot) {
+  const bot = session.current();
+  if (!plot.water) return;
+  const p = vector(plot.water);
+  const dimension = worldDimension(bot);
+  session.guard(p);
+  if (dimension !== 'overworld' || !canEdit(session.config, dimension, p)) throw new Fault('NOT_AUTHORIZED');
+  const plants = cells(plot);
+  if (!plants.length || p.y !== plot.origin.y - 1 || plants.some(q => {
+    const distance = Math.max(Math.abs(q.x - p.x), Math.abs(q.z - p.z));
+    return !distance || distance > 4;
+  })) throw new Fault('INVALID_ARGUMENT', { requirement: 'water_within_four_of_crops' });
+  const target = bot.blockAt(p);
+  session.guard(p.offset(0, 1, 0));
+  if (target?.name === 'water' && Number(target.getProperties().level) === 0) return 'source';
+  if (target?.name !== 'air' || bot.blockAt(p.offset(0, 1, 0))?.name !== 'air') {
+    throw new Fault('SITE_BLOCKED', { requirement: 'empty_water_cell' });
+  }
+  for (const edge of [p.offset(0, -1, 0), p.offset(1, 0, 0), p.offset(-1, 0, 0), p.offset(0, 0, 1), p.offset(0, 0, -1)]) {
+    session.guard(edge);
+    const b = bot.blockAt(edge);
+    if (!b || !['dirt', 'stone', 'grass_block', 'cobblestone', 'bricks', 'stone_bricks'].includes(b.name) || b.entity) {
+      throw new Fault('SITE_BLOCKED', { requirement: 'sealed_water_cell', position: point(edge) });
+    }
+  }
+  return 'empty';
 }
 
 export function inspectFarm(session: GameSession, plot: Plot) {
   const report = { ripe: 0, growing: 0, empty: 0, untilled: 0 };
-  for (const p of cells(plot)) report[inspectCell(session, p, plot)]++;
   const bot = session.current();
+  let dry = 0;
+  for (const p of cells(plot)) {
+    report[inspectCell(session, p, plot)]++;
+    const soil = bot.blockAt(p.offset(0, -1, 0));
+    if (soil?.name === 'farmland' && Number(soil.getProperties().moisture) === 0) dry++;
+  }
+  const water = waterSite(session, plot);
+  const needsBucket = water === 'empty' && !bot.inventory.items().some(i => i.name === 'water_bucket');
   const seed = produce[plot.crop].seed;
   const stock = countItem(bot, bot.registry.itemsByName[seed]!.id);
   const hoe = bot.inventory.items().find(item => item.name.endsWith('_hoe'))?.name;
-  return { crop: plot.crop, ...report, seed, stock, hoe: hoe ?? null,
-    missing: Math.max(0, report.empty + report.untilled - stock) };
+  const reserve = Math.max(plot.reserve, reserveFor(session, seed));
+  return { crop: plot.crop, ...report, dry, water: water ?? null, needsBucket, seed, reserve, stock, hoe: hoe ?? null,
+    missing: Math.max(0, report.empty + report.untilled + reserve - stock) };
 }
 
 export async function tendFarm(session: GameSession, game: GameActions, plot: Plot, context: ActionContext) {
@@ -64,7 +105,9 @@ export async function tendFarm(session: GameSession, game: GameActions, plot: Pl
   const plan = inspectFarm(session, plot);
   if (plan.untilled && !plan.hoe) throw new Fault('NOT_FOUND', { requirement: 'hoe' });
   if (plan.missing) throw new Fault('NOT_FOUND', { requirement: plan.seed, missing: plan.missing });
-  const stats = { tilled: 0, planted: 0, harvested: 0, replanted: 0, skipped: 0 };
+  if (plan.needsBucket) throw new Fault('NOT_FOUND', { requirement: 'water_bucket' });
+  if (plan.water === 'empty') await game.irrigate(plot, context);
+  const stats = { irrigated: plan.water === 'empty', tilled: 0, planted: 0, harvested: 0, replanted: 0, skipped: 0 };
   const bot = session.current();
   const item = produce[plot.crop].item;
   const count = () => countItem(bot, bot.registry.itemsByName[item]!.id);
@@ -85,13 +128,15 @@ export async function tendFarm(session: GameSession, game: GameActions, plot: Pl
       stats.tilled++;
       progress();
     }
-    await game.plant(p, plot.crop, context);
+    await game.plant(p, plot.crop, context, plan.reserve);
     if (state === 'ripe') stats.replanted++;
     else stats.planted++;
     progress();
   }
   const final = inspectFarm(session, plot);
-  if (final.empty || final.untilled) throw new Fault('ACTION_FAILED', { ...stats, requirement: 'planted_plot' });
+  if (final.empty || final.untilled || final.stock < plan.reserve || (plot.water && final.water !== 'source')) {
+    throw new Fault('ACTION_FAILED', { ...stats, requirement: 'planted_plot' });
+  }
   return { ...stats, crop: plot.crop, item, inventoryChange: count() - before, seedsRemaining: final.stock };
 }
 
@@ -118,7 +163,7 @@ export function livestock(session: GameSession, pen: Pen) {
   const feed = feeds[pen.species];
   const stock = countItem(bot, bot.registry.itemsByName[feed]!.id);
   return { adults, young, summary: { name: pen.name, species: pen.species, adults: adults.length,
-    young: young.length, limit: pen.limit, feed, stock, auto: pen.auto } };
+    young: young.length, limit: pen.limit, feed, stock, available: Math.max(0, stock - reserveFor(session, feed)), auto: pen.auto } };
 }
 
 export async function breed(session: GameSession, game: GameActions, pen: Pen, context: ActionContext,
@@ -126,7 +171,7 @@ export async function breed(session: GameSession, game: GameActions, pen: Pen, c
   checkAbort(context.signal);
   const bot = session.current();
   const { adults, summary } = livestock(session, pen);
-  const { feed, stock, limit } = summary;
+  const { feed, available: stock, limit } = summary;
   if (summary.adults + summary.young >= limit) throw new Fault('PEN_FULL', { limit });
   if (stock < 2 || adults.length < 2) throw new Fault('NOT_FOUND', { ...summary, requirement: stock < 2 ? feed : 'adult_pair' });
   const dist = (e: Animal) => bot.entity.position.distanceTo(e.position);
@@ -139,7 +184,7 @@ export async function breed(session: GameSession, game: GameActions, pen: Pen, c
     if (dist(animal) > 2.8) await game.move(animal.position.floored(), 2, context);
     await game.equip(feed, 'hand', context);
     const now = livestock(session, pen);
-    if (!now.adults.includes(animal) || now.adults.length + now.young.length >= limit) {
+    if (!now.adults.includes(animal) || now.summary.available < 2 - fed || now.adults.length + now.young.length >= limit) {
       throw new Fault('ACTION_FAILED', { requirement: 'eligible_pair', fed });
     }
     onFeeding?.();

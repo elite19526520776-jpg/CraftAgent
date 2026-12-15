@@ -2,8 +2,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import minecraftData from 'minecraft-data';
-import { canEdit, canUseContainer, type Position } from './config.js';
-import { mature, produce } from './farm.js';
+import { canEdit, canUseContainer, type Plot, type Position } from './config.js';
+import { mature, produce, reserveFor, waterSite } from './farm.js';
 import { checkAbort, Fault } from './fault.js';
 import { countItem, location } from './observations.js';
 import { craftBatches, syncWindow } from './crafting.js';
@@ -50,11 +50,12 @@ export function harvestTool(bot: Bot, block: Block, ordinaryDrops = false) {
   return best;
 }
 
-export function chooseFood(bot: Bot, item?: string) {
+export function chooseFood(bot: Bot, item?: string, reserve?: (name: string) => number) {
   const data = minecraftData(bot.version);
   const missing = 20 - bot.food;
   return bot.inventory.items().filter(stack => !harmfulFood.has(stack.name) && !stack.name.endsWith('_bucket') &&
-    (!item || item === stack.name) && data.foodsByName[stack.name])
+    (!item || item === stack.name) && data.foodsByName[stack.name] &&
+    (!reserve || countItem(bot, stack.type) > reserve(stack.name)))
     .sort((a, b) => {
       const quality = (name: string) => {
         const food = data.foodsByName[name]!;
@@ -106,7 +107,7 @@ export class GameActions {
     return { yaw: this.bot.entity.yaw, pitch: this.bot.entity.pitch, target };
   }
 
-  async dig(target: Position, context: ActionContext, expected?: string, ordinaryDrops = false) {
+  async dig(target: Position, context: ActionContext, expected?: string, ordinaryDrops = false, verify?: () => void) {
     let block = this.editableBlock(target, expected);
     await this.approach(block, context);
     block = this.editableBlock(target, block.name);
@@ -120,6 +121,7 @@ export class GameActions {
     this.editableBlock(target, block.name);
     const face = this.visibleFace(block);
     if (!bot.canDigBlock(block) || !face) throw new Fault('NO_PATH', { phase: 'dig', position: target });
+    verify?.();
     await bot.dig(block, true, face);
     checkAbort(context.signal);
     const updated = bot.blockAt(block.position);
@@ -335,9 +337,45 @@ export class GameActions {
     throw new Fault('ACTION_FAILED', { requirement: 'farmland' });
   }
 
-  async plant(p: Vec3, crop: keyof typeof produce, context: ActionContext) {
+  async irrigate(plot: Plot, context: ActionContext) {
+    if (!plot.water || waterSite(this.session, plot) !== 'empty') throw new Fault('SITE_BLOCKED');
+    const bot = this.bot;
+    const p = vector(plot.water);
+    const floor = p.offset(0, -1, 0);
+    const sides = [p.offset(1, 1, 0), p.offset(-1, 1, 0), p.offset(0, 1, 1), p.offset(0, 1, -1)];
+    const standing = sides.filter(q => this.session.inRange(q) && groundIsSafe(bot, q))
+      .sort((a, b) => a.distanceTo(bot.entity.position) - b.distanceTo(bot.entity.position))[0];
+    if (!standing) throw new Fault('NO_PATH', { requirement: 'water_edge' });
+    await this.move(standing, 0, context);
+    await this.equip('water_bucket', 'hand', context);
+    await this.atomic(context, () => bot.lookAt(floor.offset(0.5, 1, 0.5), true));
+    await sleep(150, undefined, { signal: context.signal });
+    const hit = bot.blockAtCursor(4) as (Block & { face: number }) | null;
+    if (!hit?.position.equals(floor) || hit.face !== 1 || waterSite(this.session, plot) !== 'empty' ||
+      bot.heldItem?.name !== 'water_bucket' || !bot.entity.onGround ||
+      Object.values(bot.entities).some(e => e.position.floored().equals(p))) {
+      throw new Fault('SITE_BLOCKED', { requirement: 'visible_water_floor' });
+    }
+    checkAbort(context.signal);
+    bot.activateItem();
+    try {
+      for (let i = 0; i < 30; i++) {
+        await sleep(60, undefined, { signal: context.signal });
+        if (this.block(p).name === 'water' && waterSite(this.session, plot) === 'source') return;
+      }
+      throw new Fault('ACTION_FAILED', { requirement: 'water_source' });
+    } finally {
+      if (this.session.connected) bot.deactivateItem();
+    }
+  }
+
+  async plant(p: Vec3, crop: keyof typeof produce, context: ActionContext, reserve = 0) {
     const bot = this.bot;
     const soil = await this.prepareSoil(p, produce[crop].seed, ['farmland'], context);
+    const seed = produce[crop].seed;
+    if (countItem(bot, bot.registry.itemsByName[seed]!.id) <= Math.max(reserve, reserveFor(this.session, seed))) {
+      throw new Fault('NOT_FOUND', { requirement: 'seed_reserve', seed });
+    }
     await this.atomic(context, () => bot.placeBlock(soil, faces.top));
     await this.atomic(context, () => syncWindow(bot, bot.inventory));
     if (this.block(p).name !== crop) throw new Fault('ACTION_FAILED', { requirement: 'plant', position: point(p) });
@@ -465,7 +503,7 @@ export class GameActions {
     const bot = this.bot;
     const before = bot.food;
     if (before >= 20) return { ate: false, food: before };
-    const food = chooseFood(bot, item);
+    const food = chooseFood(bot, item, name => reserveFor(this.session, name));
     if (!food) throw new Fault('NOT_FOUND');
     await this.equip(food.name, 'hand', context);
     // Consumption can be stopped with deactivateItem, so a safety retreat may reuse the session.
@@ -565,7 +603,56 @@ export class GameActions {
     throw new Fault('NOT_FOUND', { requirement: 'authorized_table_site' });
   }
 
-  private async pickUp(type: number, source: Vec3, existing: Set<string>, collected: () => boolean, context: ActionContext) {
+  async collectWallDrop(type: number, source: Vec3, existing: Set<string>, before: number, context: ActionContext) {
+    const bot = this.bot;
+    const collected = () => countItem(bot, type) > before;
+    const approachLip = async (cell: Vec3) => {
+      const ceiling = this.block(cell.offset(0, 1, 0));
+      if (ceiling.boundingBox !== 'block') return;
+      const standing = bot.entity.position.floored();
+      const center = cell.offset(0.5, 0, 0.5);
+      try {
+        for (let i = 0; i < 12 && !collected(); i++) {
+          checkAbort(context.signal);
+          const delta = center.minus(bot.entity.position);
+          if (delta.norm() <= 0.81 || delta.norm() > 1.85 || !bot.entity.position.floored().equals(standing) ||
+            !groundIsSafe(bot, standing) || !air.has(this.block(cell).name) ||
+            this.block(ceiling.position).stateId !== ceiling.stateId) break;
+          await bot.look(Math.atan2(-delta.x, -delta.z), 0, true);
+          checkAbort(context.signal);
+          bot.setControlState('forward', true);
+          await sleep(50, undefined, { signal: context.signal });
+        }
+      } finally {
+        bot.setControlState('forward', false);
+      }
+    };
+    // Do not ask the pathfinder to stand inside a one-block recess.
+    await approachLip(source);
+    await this.pickUp(type, source, existing, collected, context, true);
+    if (collected()) return;
+    await this.atomic(context, () => syncWindow(bot, bot.inventory));
+    if (collected()) return;
+    // A drop can slide sideways into an adjacent mined cell. Follow only this new matching drop.
+    const drop = Object.values(bot.entities).find(e => !existing.has(String(e.id)) && e.name === 'item' &&
+      e.position.distanceTo(source.offset(0.5, 0.5, 0.5)) < 2.5 && this.session.inRange(e.position) &&
+      e.getDroppedItem()?.type === type);
+    if (!drop) return;
+    const cell = drop.position.floored();
+    if (cell.y !== source.y || !air.has(this.block(cell).name)) return;
+    const edges = [faces.east, faces.west, faces.north, faces.south].map(side => cell.plus(side))
+      .filter(p => this.session.inRange(p) && groundIsSafe(bot, p) && p.distanceTo(bot.entity.position) <= 4)
+      .sort((a, b) => a.distanceTo(bot.entity.position) - b.distanceTo(bot.entity.position));
+    const edge = edges[0];
+    if (!edge) return;
+    await this.move(edge, 0, context);
+    await approachLip(cell);
+    await sleep(500, undefined, { signal: context.signal });
+    if (!collected()) await this.atomic(context, () => syncWindow(bot, bot.inventory));
+  }
+
+  private async pickUp(type: number, source: Vec3, existing: Set<string>, collected: () => boolean,
+    context: ActionContext, wall = false) {
     const bot = this.bot;
     const deadline = Date.now() + 2200;
     while (Date.now() < deadline && !collected()) {
@@ -574,6 +661,7 @@ export class GameActions {
         entity.name === 'item' && entity.position.distanceTo(source.offset(0.5, 0.5, 0.5)) <= 4 &&
         this.session.inRange(entity.position) && entity.getDroppedItem()?.type === type);
       if (drop && bot.entity.position.distanceTo(drop.position) >= 1.35 &&
+        (!wall || bot.blockAt(drop.position.floored().offset(0, 1, 0), false)?.boundingBox !== 'block') &&
         bot.blockAt(drop.position.floored().offset(0, -1, 0), false)?.boundingBox === 'block') {
         const target = drop.position.floored();
         const moveDeadline = new AbortController();

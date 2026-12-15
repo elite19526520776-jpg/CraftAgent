@@ -13,6 +13,21 @@ function fixture() {
 }
 const base = { name: '基地', kind: 'base' as const, dimension: 'overworld', position: { x: 1, y: 64, z: -1 } };
 
+describe('saved material goals', () => {
+  it('reloads plans by dimension, replaces targets and supports clearing', () => {
+    const { config } = fixture();
+    const memory = new WorldMemory(config);
+    memory.setPlan('overworld', [{ item: 'oak_log', count: 5 }]);
+    memory.setPlan('the_nether', [{ item: 'cobblestone', count: 10 }]);
+    memory.setPlan('overworld', [{ item: 'oak_log', count: 7 }]);
+    const reopened = new WorldMemory(config);
+    expect(reopened.plan('overworld')).toEqual([{ item: 'oak_log', count: 7 }]);
+    reopened.setPlan('overworld', []);
+    expect(new WorldMemory(config).plan('overworld')).toEqual([]);
+    expect(reopened.plan('the_nether')).toEqual([{ item: 'cobblestone', count: 10 }]);
+  });
+});
+
 describe('named locations', () => {
   it('loads legacy files, persists labels and isolates worlds and dimensions', () => {
     const { config, file, dataDir } = fixture();

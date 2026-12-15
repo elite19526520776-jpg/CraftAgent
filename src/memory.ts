@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { positionSchema, type Config, type Position } from './config.js';
 import type { Task } from './task-engine.js';
 import { Fault } from './fault.js';
+import { supplyPlan, type SupplyPlan } from './supplies.js';
 
 export const waypointName = z.string().regex(/^[\p{L}\p{N}_-]{1,32}$/u);
 export const waypointKind = z.enum(['base', 'mine', 'resource', 'other']);
@@ -16,6 +17,7 @@ const limit = 32;
 
 const saved = z.strictObject({
   version: z.literal(1),
+  plans: z.partialRecord(z.enum(['overworld', 'the_nether', 'the_end']), supplyPlan).optional(),
   waypoints: z.array(waypoint).max(limit).optional(),
   safe: positionSchema.extend({ dimension: z.string().max(32) }).optional(),
   lastTask: z.strictObject({
@@ -48,6 +50,23 @@ export class WorldMemory {
 
   get safe() { return this.data.safe; }
   get lastTask() { return this.data.lastTask; }
+
+  plan(dimension: string): SupplyPlan {
+    if (this.readFailed) throw new Fault('MEMORY_UNAVAILABLE');
+    const key = z.enum(['overworld', 'the_nether', 'the_end']).parse(dimension);
+    return this.data.plans?.[key] ?? [];
+  }
+
+  setPlan(dimension: string, goals: SupplyPlan) {
+    this.plan(dimension);
+    const prior = this.data.plans;
+    this.data.plans = { ...prior, [dimension]: supplyPlan.parse(goals) };
+    this.persist();
+    if (!this.available) {
+      this.data.plans = prior;
+      throw new Fault('MEMORY_UNAVAILABLE');
+    }
+  }
 
   list(dimension: string) {
     if (this.readFailed) throw new Fault('MEMORY_UNAVAILABLE');
