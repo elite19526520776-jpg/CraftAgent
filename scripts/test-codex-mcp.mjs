@@ -10,7 +10,7 @@ await mkdir(base, { recursive: true });
 const fixture = await mkdtemp(join(base, 'codex-'));
 const skills = join(fixture, '.agents', 'skills');
 await mkdir(skills, { recursive: true });
-new AdmZip(resolve('release/craftagent-skill-v0.5.0.zip')).extractAllTo(skills, false);
+new AdmZip(resolve('release/craftagent-skill-v0.6.0.zip')).extractAllTo(skills, false);
 const envFile = join(fixture, 'craftagent.env');
 await writeFile(envFile, 'CRAFTAGENT_ALLOW_CONNECT=0\n');
 const quote = JSON.stringify;
@@ -55,7 +55,7 @@ function request(method, params) {
   });
 }
 try {
-  await request('initialize', { clientInfo: { name: 'craftagent_test', version: '0.5.0' } });
+  await request('initialize', { clientInfo: { name: 'craftagent_test', version: '0.6.0' } });
   child.stdin.write(JSON.stringify({ method: 'initialized' }) + '\n');
   const skillList = await request('skills/list', { cwds: [fixture], forceReload: true });
   const skill = skillList.data.flatMap(entry => entry.skills).find(entry => entry.name === 'craftagent');

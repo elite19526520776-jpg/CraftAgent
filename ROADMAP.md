@@ -27,10 +27,15 @@ Core authorized Java play with live observations, deterministic harvesting and c
 - Add height-map blueprints, bounded cave surveys and wall mining.
 - Save supply targets, gather current deficits and sort materials into authorized storage.
 
+## v0.6.0
+
+- Expand cave mining to common overworld ores and optionally return to the verified entrance.
+- Report blueprint exit candidates and reject explicitly enclosed layouts when requested.
+- Keep release assets, Codex discovery and Vanilla integration coverage aligned with the MCP contract.
+
 ## Next minor release
 
-- Improve approach routes on terraces and add safe exit previews for enclosed layouts.
-- Validate longer cave routes, return trips and additional ore types.
+- Improve approach routes on terraces and validate longer cave routes with multiple return trips.
 - Broaden validation on authorized online servers.
 - Expand single-chest and barrel acceptance coverage before adding larger storage types.
 

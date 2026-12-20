@@ -10,9 +10,12 @@ export const blueprint = z.strictObject({
   center: positionSchema,
   material: z.enum(['oak_planks', 'birch_planks', 'spruce_planks', 'dark_oak_planks', 'bricks', 'cobblestone']),
   rows: z.array(z.string().regex(/^[0-3]{5}$/)).length(5),
-  joinNorth: z.boolean().default(false)
+  joinNorth: z.boolean().default(false),
+  exit: z.enum(['north', 'south', 'east', 'west']).default('south'),
+  requireExit: z.boolean().default(false)
 });
 type Layout = z.infer<typeof blueprint>;
+const directions = ['north', 'south', 'east', 'west'] as const;
 const support = /^(?:stone|grass_block|dirt|bricks|cobblestone|stone_bricks|[a-z_]+_planks)$/;
 
 function plan(session: GameSession, layout: Layout) {
@@ -62,8 +65,25 @@ function plan(session: GameSession, layout: Layout) {
   const distance = (p: typeof center) => (p.x - center.x) ** 2 + (p.z - center.z) ** 2;
   steps.sort((a, b) => distance(b) - distance(a) || a.y - b.y);
   const available = countItem(bot, bot.registry.itemsByName[material]!.id);
+  const edge = {
+    north: rows[0]!.split('').map((height, x) => ({ x: x - 2, z: -2, open: height === '0' })),
+    south: rows[4]!.split('').map((height, x) => ({ x: x - 2, z: 2, open: height === '0' })),
+    west: rows.map((row, z) => ({ x: -2, z: z - 2, open: row[0] === '0' })),
+    east: rows.map((row, z) => ({ x: 2, z: z - 2, open: row[4] === '0' }))
+  };
+  const exits: Record<typeof directions[number], { x: number; y: number; z: number }[]> = {
+    north: edge.north.filter(cell => cell.open).map(cell => ({ x: center.x + cell.x, y: center.y, z: center.z + cell.z })),
+    south: edge.south.filter(cell => cell.open).map(cell => ({ x: center.x + cell.x, y: center.y, z: center.z + cell.z })),
+    west: edge.west.filter(cell => cell.open).map(cell => ({ x: center.x + cell.x, y: center.y, z: center.z + cell.z })),
+    east: edge.east.filter(cell => cell.open).map(cell => ({ x: center.x + cell.x, y: center.y, z: center.z + cell.z }))
+  };
+  const dividerExit = joinNorth && exits.north.length === 0 ? [{ x: center.x, y: center.y, z: center.z - 2 }] : [];
+  const selected = exits[layout.exit].length > 0 || (layout.exit === 'north' && dividerExit.length > 0);
+  if (layout.requireExit && !selected) throw new Fault('SITE_BLOCKED', { requirement: 'exit_opening', exit: layout.exit });
   const report = { total, existing, needed: steps.length, available, missing: Math.max(0, steps.length - available),
-    cuts: cuts.map(point), material, center: layout.center };
+    cuts: cuts.map(point), material, center: layout.center, exit: layout.exit,
+    exitAvailable: selected, exitCandidates: exits[layout.exit].length ? exits[layout.exit] : dividerExit,
+    enclosed: directions.every(direction => exits[direction].length === 0) && dividerExit.length === 0 };
   return { steps, cuts, report };
 }
 

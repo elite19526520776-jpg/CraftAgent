@@ -8,12 +8,12 @@ Keep tool schemas strict, action effects bounded, Mineflayer calls outside the M
 
 1. Verify the version in `package.json`, the lockfile, MCP metadata, changelog and installation examples. Run `npm run release:local`. Inspect the npm package contents and verify `release/SHA256SUMS.txt`.
 2. In the authorized GitHub repository, commit the source, package lock and CI configuration. Run the checks workflow and optionally run Vanilla integration for both versions.
-3. Tag the reviewed commit `v0.5.0`. Create a GitHub Release for that tag, copy the relevant changelog and attach the three files in `release/`. Keep Vanilla JARs, temporary worlds and credentials local.
+3. Tag the reviewed commit `v0.6.0`. Create a GitHub Release for that tag, copy the relevant changelog and attach the three files in `release/`. Keep Vanilla JARs, temporary worlds and credentials local.
 
 With GitHub CLI and an authorized remote after committing and pushing the reviewed source:
 
 ```sh
-gh release create v0.5.0 --target <REVIEWED_COMMIT> --title "CraftAgent v0.5.0" --notes-file CHANGELOG.md --draft release/craftagent-0.5.0.tgz release/craftagent-skill-v0.5.0.zip release/SHA256SUMS.txt
+gh release create v0.6.0 --target <REVIEWED_COMMIT> --title "CraftAgent v0.6.0" --notes-file CHANGELOG.md --draft release/craftagent-0.6.0.tgz release/craftagent-skill-v0.6.0.zip release/SHA256SUMS.txt
 ```
 
 Review the draft before publishing.

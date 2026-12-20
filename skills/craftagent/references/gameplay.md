@@ -4,7 +4,7 @@
 
 - Read `get_supply_plan` first. Set persistent targets only on request. Preserve unrelated targets unless the operator asks to remove them. Use oak_log, spruce_log, birch_log, cobblestone, dirt or sand. A cobblestone goal requires a pickaxe and collectible stone. `run_supply_plan` gathers current deficits once. It never resumes automatically. Read the plan again after a failure.
 - Before entering a cave, check vitals, food, tools and threats. Save an authorized return waypoint at a safe entrance if requested. Use `survey_cave` near the entrance. It estimates candidate walls from loaded cells under rock cover. The scan can also match artificial tunnels. Never assume ownership from geometry.
-- Mine a small batch with `mine_cave`. Use a suitable ordinary pickaxe. Compare mined blocks with actual drops and read position and danger afterwards. The worker can stop inside the tunnel. Reassess the route before returning. In a narrow tunnel, use a short move back to the reported `start` when safe, then navigate outdoors to the base waypoint. If a path times out, read the current position before retrying. On hazard, allow the safety monitor to act and stop requesting mining.
+- Mine a small batch with `mine_cave`. Use a suitable ordinary pickaxe. Compare mined blocks with actual drops and read position and danger afterwards. Request `returnToStart: true` for a bounded retrace to the verified entrance. If a path times out, read the current position before retrying. On hazard, allow the safety monitor to act and stop requesting mining.
 
 ## Gathering, crafting and following
 

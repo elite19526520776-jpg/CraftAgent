@@ -9,15 +9,15 @@ CraftAgent 让你的 AI 在获准进入的 Minecraft Java 版世界里观察、�
 1. 安装 Node.js 24 LTS 或较新的 Node.js 22 LTS。在 CraftAgent 源码目录运行 `npm run setup`。Windows PowerShell 执行 `Copy-Item .env.example .env`，macOS 和 Linux 执行 `cp .env.example .env`。
 2. 编辑 `.env`，填写 `CRAFTAGENT_HOST`、`CRAFTAGENT_PORT`、`CRAFTAGENT_VERSION` 和 `CRAFTAGENT_USERNAME`。确认服务器允许该机器人后，设 `CRAFTAGENT_ALLOW_CONNECT=1`。修改方块需填写 `CRAFTAGENT_EDIT_AREAS`，箱桶操作需填写 `CRAFTAGENT_CONTAINERS`。见下方配置说明。
 3. 正版认证使用 `CRAFTAGENT_AUTH=microsoft`，在本机终端运行 `npm run auth`，在微软网页输入临时设备码。账号需拥有 Java 版并有服务器准入权限。设备码、账号凭证和令牌请留在本机登录流程中。
-4. 把 `craftagent-skill-v0.5.0.zip` 解压到 `$HOME/.agents/skills/`，确保最终路径是 `$HOME/.agents/skills/craftagent/SKILL.md`。也可以直接复制源码目录 `skills/craftagent`。仅在当前项目使用时，放在项目的 `.agents/skills/`。安装 Skill 只会提供操作指引，游戏连接由 MCP 进程建立。[Codex Skill 安装说明](https://learn.chatgpt.com/docs/build-skills)
+4. 把 `craftagent-skill-v0.6.0.zip` 解压到 `$HOME/.agents/skills/`，确保最终路径是 `$HOME/.agents/skills/craftagent/SKILL.md`。也可以直接复制源码目录 `skills/craftagent`。仅在当前项目使用时，放在项目的 `.agents/skills/`。安装 Skill 只会提供操作指引，游戏连接由 MCP 进程建立。[Codex Skill 安装说明](https://learn.chatgpt.com/docs/build-skills)
 5. 把 [MCP 配置样例](examples/codex.config.toml) 合并到 `~/.codex/config.toml`。将脚本路径与 `cwd` 改为本机绝对路径。Windows 可使用 `C:/Projects/CraftAgent` 格式。Node 未加入 Codex 的 PATH 时填写 Node 可执行文件的绝对路径。[Codex MCP 配置说明](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
 6. 新建 Codex 本机会话，用 `codex mcp list` 检查注册，并输入「用 $craftagent 进入我配置的 Minecraft 世界，看看周围有什么」。连接任务成功后，`get_status` 会报告 `connected`。
 
-使用预编译包时，把 `craftagent-0.5.0.tgz` 解压到独立目录，进入解压后的 `package/`，运行 `npm ci --omit=dev` 以使用包内锁文件。将该目录用作上面的配置与 MCP 工作目录。
+使用预编译包时，把 `craftagent-0.6.0.tgz` 解压到独立目录，进入解压后的 `package/`，运行 `npm ci --omit=dev` 以使用包内锁文件。将该目录用作上面的配置与 MCP 工作目录。
 
 需要在本机前台启动 MCP 时，在源码目录运行 `npm start`，或者调用 Windows 的 `scripts/start.ps1` 与 macOS/Linux 的 `sh scripts/start.sh`。进程通过 stdio 等候 MCP 请求。Codex 正常使用时会直接启动它。
 
-## v0.5.0 自动生存与实时监控
+## v0.6.0 自动生存与实时监控
 
 按需把以下开关加入 `.env`，重启 MCP 服务后生效。四项默认均为 0。
 
@@ -33,7 +33,7 @@ CRAFTAGENT_DASHBOARD_PORT=8787
 - 「天黑了，找个地方躲起来。」主世界夜间每 15 秒空闲复查一次，在 16 格、上下各 3 格内寻找有 3×3 屋顶和三面遮挡的落脚点。避开危险方块、其他玩家占用的位置和附近有敌对生物的地点，优先选亮处和可操作的木门。每轮最多试三处，连续三轮失败或取消后当晚暂停。不会打断进行中的任务。遮蔽物不能保证安全。
 - MCP 运行期间访问[本机监控面板](http://127.0.0.1:8787/)。中英文面板每秒刷新坐标、游戏时间、生命、饱食度、氧气、危险、背包、装备和最近 8 个任务。顶部像素风景随昼夜变化。面板只读，无登录验证，同机进程可以读取数据，请勿转发端口。
 
-## v0.5.0 的几个常用任务
+## v0.6.0 的几个常用任务
 
 新版提供 47 个 MCP 工具。下面的坐标仅供示例，请按授权场地调整。[工具参数与超时](skills/craftagent/references/tools.md)
 
@@ -51,9 +51,9 @@ CRAFTAGENT_DASHBOARD_PORT=8787
 {"center":{"x":10,"y":64,"z":10},"material":"oak_planks","rows":["22022","20002","20002","20002","22222"],"joinNorth":true}
 ```
 
-自定义蓝图省略 `joinNorth`。五行从北向南，每行从西向东，数字 0–3 表示地面上方的材料高度。中心必须留空，最多 48 块。已匹配的方块会跳过。封闭设计可能把机器人关在里面。扩建不会扩大养殖授权范围。
+自定义蓝图省略 `joinNorth`。五行从北向南，每行从西向东，数字 0–3 表示地面上方的材料高度。中心必须留空，最多 48 块。设置 `exit` 和 `requireExit: true` 可在建造前强制检查出口，`inspect_blueprint` 会返回出口候选坐标并标记封闭布局。已匹配的方块会跳过。扩建不会扩大养殖授权范围。
 
-**「先勘察洞口，再采两块露出的煤矿。」** 用 `survey_cave` 搜索已加载、可站立的区域，半径最多 16 格。`mine_cave` 检查附近危险并开采岩顶下方有支撑的侧壁。请准备合适的镐。人工隧道也可能符合条件。采完可能停在洞内，狭窄通道直接回基地可能超时。确认安全后先返回任务结果中的起点 `start`，再导航回基地。
+**「先勘察洞口，再采两块露出的铜矿并返回。」** `survey_cave` 和 `mine_cave` 支持煤、铁、铜、金、钻石、红石、青金石、绿宝石及石头。设置 `returnToStart: true` 会在采集后沿验证过的路线返回起点。人工隧道也可能符合条件，狭窄通道仍可能超时。
 
 **「常备 12 块橡木原木和 16 块圆石，把多余木材放进木桶，矿物放进箱子。」** 先读 `get_supply_plan`，再用 `set_supply_plan` 替换清单，调用 `run_supply_plan` 补齐缺口。目标按世界和维度保存，每次采集需明确启动，空清单可清除目标。`sort_inventory` 允许按四类物资指定已授权的单箱或木桶，按每种物品保留适用的最高储备量。
 
@@ -81,7 +81,7 @@ CRAFTAGENT_PENS='[{"name":"dairy","dimension":"overworld","center":{"x":8,"y":64
 
 ## 木屋与地点记忆
 
-从[版本发布页](https://github.com/elite19526520776-jpg/CraftAgent/releases/tag/v0.5.0)下载配套的 MCP 程序包和 Skill。升级时保留原有 `.env` 和世界标识，更新 MCP 的路径，替换 Skill 后重启客户端。
+从[版本发布页](https://github.com/elite19526520776-jpg/CraftAgent/releases/tag/v0.6.0)下载配套的 MCP 程序包和 Skill。升级时保留原有 `.env` 和世界标识，更新 MCP 的路径，替换 Skill 后重启客户端。
 
 - 「把当前位置记为基地，建好木屋后走回来。」
 - 「检查以我指定坐标为中心的授权空地，橡木木板够用就建一座小木屋。」

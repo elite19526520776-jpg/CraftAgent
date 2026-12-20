@@ -153,7 +153,7 @@ try {
   await command('setblock 0 -60 4 minecraft:barrel', /Changed the block/);
   const dashboardPort = await allocatePort();
   const state = async () => (await fetch('http://127.0.0.1:' + dashboardPort + '/state')).json();
-  client = new Client({ name: 'craftagent-game-test', version: '0.5.0' });
+  client = new Client({ name: 'craftagent-game-test', version: '0.6.0' });
   await client.connect(new StdioClientTransport({
     command: process.execPath, args: [resolve('dist/main.js')], cwd: work,
     env: {
@@ -300,8 +300,8 @@ try {
   await complete('move_to', { position: xyz(-4, -60, 8), radius: 0 });
   const scan = await call('survey_cave', { block: 'coal_ore' });
   assert.ok(scan.covered > 0 && scan.candidates.some(p => p.x === -9 && p.z === 8));
-  const ore = await complete('mine_cave', { block: 'coal_ore', count: 3 });
-  assert.ok(ore.mined === 3 && ore.collected === 3);
+  const ore = await complete('mine_cave', { block: 'coal_ore', count: 3, returnToStart: true });
+  assert.ok(ore.mined === 3 && ore.collected === 3 && ore.returned === true);
   await command('execute if block -9 -60 8 minecraft:air', /Test passed/);
   // Retrace the narrow passage before handing the outdoor leg to waypoint routing.
   await complete('move_to', { position: ore.start, radius: 0 });
@@ -405,7 +405,7 @@ try {
   await command('fill -16 -60 6 -14 -60 6 minecraft:carrots[age=7]', /Successfully filled/);
   await command('summon minecraft:pig -15.5 -60 8.5 {PersistenceRequired:1b}', /Summoned/);
   await command('summon minecraft:pig -13.5 -60 8.5 {PersistenceRequired:1b}', /Summoned/);
-  client = new Client({ name: 'craftagent-chores-test', version: '0.5.0' });
+  client = new Client({ name: 'craftagent-chores-test', version: '0.6.0' });
   await client.connect(new StdioClientTransport({
     command: process.execPath, args: [resolve('dist/main.js')], cwd: work,
     env: {
@@ -432,7 +432,7 @@ try {
   await command('setworldspawn 10 -60 -10', /Set the (?:world )?spawn point/i);
   await command('fill 8 -60 -16 12 -59 -12 minecraft:oak_planks', /Successfully filled/);
   await command('fill 9 -60 -15 11 -59 -13 minecraft:air', /Successfully filled/);
-  client = new Client({ name: 'craftagent-build-test', version: '0.5.0' });
+  client = new Client({ name: 'craftagent-build-test', version: '0.6.0' });
   await client.connect(new StdioClientTransport({
     command: process.execPath, args: [resolve('dist/main.js')], cwd: work,
     env: {
@@ -447,9 +447,11 @@ try {
   }));
   await complete('connect');
   const extension = { center: xyz(10, -60, -10), material: 'oak_planks', joinNorth: true,
+    exit: 'north', requireExit: true,
     rows: ['22022', '20002', '20002', '20002', '22222'] };
   const plan = await call('inspect_blueprint', extension);
   assert.equal(plan.cuts.length, 2);
+  assert.equal(plan.exitAvailable, true);
   assert.equal(plan.needed, 22);
   await command('give FixtureBuilder minecraft:oak_planks 22', /Gave/);
   await sleep(400);

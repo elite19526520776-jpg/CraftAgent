@@ -51,7 +51,7 @@ describe('operator setup and data boundaries', () => {
     });
     const controller = new Controller(config);
     const server = createMcp(controller);
-    const client = new Client({ name: 'test', version: '0.5.0' });
+    const client = new Client({ name: 'test', version: '0.6.0' });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);
     await client.connect(clientTransport);

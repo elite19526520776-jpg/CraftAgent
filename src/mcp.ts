@@ -100,7 +100,7 @@ function withProgress(context: ActionContext, index: number, action: string): Ac
 }
 
 export function createMcp(controller: Controller) {
-  const server = new McpServer({ name: 'craftagent', version: '0.5.0' }, {
+  const server = new McpServer({ name: 'craftagent', version: '0.6.0' }, {
     instructions: 'Operate only the locally authorized Minecraft world. Actions return a task ID. Poll get_task_status every 2–5 seconds. After failure, inspect actual game state before retrying.',
     maxToolInputElements: 160
   });
@@ -178,13 +178,13 @@ export function createMcp(controller: Controller) {
   register('get_time', 'Read current in-game day and day ticks.', empty, () => gameTime(bot()), true);
   register('inspect_cabin', 'Check a 5×5 cabin site at floor standing height, south exit and plank shortfall. Makes no edits.',
     cabin, args => inspectCabin(controller.session, args.center, args.material, args), true);
-  register('inspect_blueprint', 'Preview a 5x5 height map centered at feet. Rows run north to south. Check cuts before joining a pen.',
+  register('inspect_blueprint', 'Preview a 5x5 height map centered at feet. Rows run north to south. Reports safe exit candidates and can require an opening before building.',
     blueprint, a => inspectBlueprint(controller.session, a), true);
-  enqueue('build_blueprint', 'Build inspected height map. joinNorth opens a matching two-block plank divider after enclosure.',
+  enqueue('build_blueprint', 'Build inspected height map. joinNorth opens a matching two-block plank divider after enclosure. Set requireExit to reject layouts without an exit.',
     actions.build_blueprint, a => ({ action: 'build_blueprint', ...a }), 240, true);
-  register('survey_cave', 'Scan loaded walkable terrain for exposed editable walls under rock cover.',
+  register('survey_cave', 'Scan loaded walkable terrain for exposed editable ore or stone walls under rock cover. Supports coal, iron, copper, gold, diamond, redstone, lapis and emerald.',
     cave, a => surveyCave(controller.session, a), true);
-  enqueue('mine_cave', 'Approach and mine reachable covered wall blocks. Stops after at most count blocks. Does not return home.',
+  enqueue('mine_cave', 'Approach and mine reachable covered wall blocks. Stops after at most count blocks. Set returnToStart to retrace the verified route after collection.',
     actions.mine_cave, a => ({ action: 'mine_cave', ...a }), 180, true);
   enqueue('sort_inventory', 'Deposit selected material categories in approved containers while keeping reserves per item.',
     actions.sort_inventory, a => ({ action: 'sort_inventory', ...a }), 180, true);

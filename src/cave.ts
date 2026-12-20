@@ -8,12 +8,21 @@ import { groundIsSafe, hazards, threats } from './safety.js';
 import { point, worldDimension, type GameSession } from './session.js';
 import type { ActionContext } from './task-engine.js';
 
-const drops = { coal_ore: 'coal', iron_ore: 'raw_iron', deepslate_coal_ore: 'coal', deepslate_iron_ore: 'raw_iron', stone: 'cobblestone' };
+const drops = {
+  coal_ore: 'coal', iron_ore: 'raw_iron', copper_ore: 'raw_copper', gold_ore: 'raw_gold',
+  diamond_ore: 'diamond', redstone_ore: 'redstone', lapis_ore: 'lapis_lazuli', emerald_ore: 'emerald',
+  deepslate_coal_ore: 'coal', deepslate_iron_ore: 'raw_iron', deepslate_copper_ore: 'raw_copper',
+  deepslate_gold_ore: 'raw_gold', deepslate_diamond_ore: 'diamond', deepslate_redstone_ore: 'redstone',
+  deepslate_lapis_ore: 'lapis_lazuli', deepslate_emerald_ore: 'emerald', stone: 'cobblestone'
+} as const;
+const oreBlocks = Object.keys(drops) as [keyof typeof drops, ...(keyof typeof drops)[]];
 export const cave = z.strictObject({
-  block: z.enum(['coal_ore', 'iron_ore', 'deepslate_coal_ore', 'deepslate_iron_ore', 'stone']),
-  radius: z.int().min(3).max(16).default(10)
+  block: z.enum(oreBlocks),
+  radius: z.int().min(3).max(16).default(10),
+  returnToStart: z.boolean().default(false)
 });
 type Scan = z.infer<typeof cave>;
+type CaveArgs = { block: Scan['block']; radius: number; returnToStart?: boolean };
 const directions = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
 const rock = /^(?:stone|deepslate|andesite|diorite|granite|tuff|dripstone_block|calcite|dirt|[a-z_]+_ore)$/;
 
@@ -42,7 +51,7 @@ export function safeWall(session: GameSession, p: Vec3, block: Scan['block']) {
   });
 }
 
-function scan(session: GameSession, args: Scan, start: Vec3) {
+function scan(session: GameSession, args: Pick<CaveArgs, 'block' | 'radius'>, start: Vec3) {
   const bot = session.current();
   const origin = bot.entity.position.floored();
   const frontier = [origin];
@@ -76,17 +85,20 @@ function scan(session: GameSession, args: Scan, start: Vec3) {
   return { explored, covered, targets: [...targets.values()].slice(0, 12) };
 }
 
-export function surveyCave(session: GameSession, args: Scan) {
+export function surveyCave(session: GameSession, args: CaveArgs) {
   const result = scan(session, args, session.current().entity.position.floored());
   return { block: args.block, explored: result.explored, covered: result.covered,
-    candidates: result.targets.map(t => point(t.ore)) };
+    candidates: result.targets.map(t => point(t.ore)), returnToStart: args.returnToStart };
 }
 
-export async function mineCave(session: GameSession, game: GameActions, args: Scan & { count: number }, context: ActionContext) {
+export async function mineCave(session: GameSession, game: GameActions,
+  args: CaveArgs & { count: number }, context: ActionContext) {
   const bot = session.current();
   const start = bot.entity.position.floored();
   const item = drops[args.block];
-  const type = bot.registry.itemsByName[item]!.id;
+  const itemInfo = bot.registry.itemsByName[item];
+  if (!itemInfo) throw new Fault('NOT_FOUND', { item });
+  const type = itemInfo.id;
   const stock = () => countItem(bot, type);
   const before = stock();
   let mined = 0;
@@ -119,7 +131,15 @@ export async function mineCave(session: GameSession, game: GameActions, args: Sc
       failures++;
     }
   }
-  const result = { item, mined, collected: stock() - before, requested: args.count, start: point(start) };
+  const collected = stock() - before;
+  let returned = false;
+  if (args.returnToStart && collected > 0 && !bot.entity.position.floored().equals(start)) {
+    checkAbort(context.signal);
+    await game.move(start, 0, context);
+    returned = true;
+  }
+  const result = { item, mined, collected, requested: args.count, attempted: attempted.size,
+    failures, start: point(start), returned, remaining: Math.max(0, args.count - collected) };
   if (result.collected < args.count) throw new Fault(failures >= 3 ? 'NO_PATH' : 'NOT_FOUND', result);
   return result;
 }
